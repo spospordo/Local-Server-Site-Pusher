@@ -562,7 +562,61 @@ function createToolRegistry(deps) {
     }
   }
 
-  return { domains: domainList, definitionsFor, execute, getTool: n => tools.get(n), toolNames: () => [...tools.keys()], limits };
+  // Kept separate from the read-only registry used by MCP.
+  const displayParameters = {
+    type: 'object', additionalProperties: false, required: ['action', 'targetId'],
+    properties: {
+      action: { type: 'string', enum: ['profile', 'publish', 'update', 'remove'] },
+      targetId: { type: 'string', enum: ['aiDisplay'] },
+      id: { type: 'string', pattern: '^[a-f0-9]{32}$' },
+      title: { type: 'string', maxLength: 120 },
+      type: { type: 'string', enum: ['html', 'image'] },
+      content: { type: 'string', maxLength: 683000 },
+      ttlSeconds: { type: 'integer', minimum: 60, maximum: 86400 }
+    }
+  };
+  function assistantDefinitions(enabledDomains) {
+    const defs = definitionsFor(enabledDomains);
+    if (deps.aiDisplay && deps.aiDisplay.enabled()) defs.push({
+      type: 'function', function: {
+        name: 'manage_ai_display',
+        description: 'Only on the administrator’s direct request, publish, update or remove an AI Display item. Never use coordinates. ' +
+          'HTML supports only these tags: p, div, span, h1, h2, h3, h4, h5, h6, ul, ol, li, strong, b, em, i, u, s, br, hr, blockquote, pre, code, table, thead, tbody, tr, th, td. ' +
+          'All attributes and styles, links, scripts, external resources and unsupported tags are rejected. ' +
+          'Images must be base64 data URIs of type image/png, image/jpeg or image/webp; no SVG, URLs or paths. Images are validated and re-encoded as PNG. ' +
+          'Current display profile: ' + JSON.stringify(deps.aiDisplay.profile()),
+        parameters: displayParameters
+      }
+    });
+    return defs;
+  }
+  async function executeAssistant(name, rawArgs, ctx) {
+    if (name !== 'manage_ai_display') return execute(name, rawArgs, ctx);
+    const started = Date.now();
+    const base = { tool: name, domain: 'aiDisplay' };
+    const fail = (kind, error) => ({ ...base, ok: false, kind, error, durationMs: Date.now() - started });
+    if (!ctx?.authenticated) return fail('unauthorized', 'Not authenticated');
+    if (!deps.aiDisplay || !deps.aiDisplay.enabled()) return fail('disabled', 'AI Display publishing is disabled');
+    const validation = validateArgs(displayParameters, rawArgs);
+    if (!validation.ok) return fail('invalid_arguments', `Invalid arguments: ${validation.errors.join('; ')}`);
+    const args = validation.value;
+    if (args.id) base.itemId = args.id;
+    if (typeof args.content === 'string') base.sizeBytes = Buffer.byteLength(args.content);
+    try {
+      let data;
+      if (args.action === 'profile') data = deps.aiDisplay.profile();
+      else if (args.action === 'remove') {
+        if (!args.id) throw new Error('An item id is required');
+        data = deps.aiDisplay.remove(args.id);
+      } else data = await deps.aiDisplay.publish(args);
+      return { ...base, itemId: data.id || base.itemId, ok: true, data, durationMs: Date.now() - started };
+    } catch (err) {
+      return fail('display_error', redactor.redactString(err.message));
+    }
+  }
+
+  return { domains: domainList, definitionsFor, execute, assistantDefinitions, executeAssistant,
+    getTool: n => tools.get(n), toolNames: () => [...tools.keys()], limits };
 }
 
 // Halve the largest array repeatedly until the serialized value fits.

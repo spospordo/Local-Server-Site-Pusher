@@ -1,11 +1,12 @@
-# Read-only Dashboard AI Assistant
+# Dashboard AI Assistant
 
 The admin dashboard chat (Finance → Spending → *AI Assistant*, `/admin/api/ollama/chat`) can optionally answer
 questions about the application's data and help troubleshoot from logs and settings. The model *requests* specific
 data through named, read-only tools; it never receives a full data dump, filesystem access, network access, a shell,
 a database handle or admin-route access.
 
-When data access is disabled (the default) the chat behaves exactly as before: prompt-only text chat.
+When both data access and AI Display publishing are disabled (the default), the chat behaves exactly as before:
+prompt-only text chat.
 
 ## Setup
 
@@ -26,20 +27,52 @@ Tool calling must be supported by the model **and** the endpoint (Ollama ≥ 0.3
 * Before the first tool request the server asks `/api/show` for the model's `capabilities`. If `tools` is missing,
   or the endpoint rejects a tool request, the chat returns an actionable `TOOLS_UNSUPPORTED` error and **no data is
   queried**. If capabilities cannot be determined a warning is attached to the answer.
-* Turn the master switch off to use any model for text-only chat.
+* Turn both data access and AI Display publishing off to use any model for text-only chat.
 
 ## Permissions and safety
 
 * Every chat request requires the admin session (`requireAuth`). Data-domain enablement is read from the saved
   server-side settings on each request and re-checked for every tool call; it is never taken from the request.
-* Tools are read-only (`get_*`, `list_*`, `query_*`, `summarize_*`). Writes and side effects are not implemented,
-  so injected text cannot cause them. Unknown tools (for example `delete_car`), disabled domains and invalid
-  arguments are refused and the refusal is reported to the model and in the response metadata.
+* Application-data tools are read-only (`get_*`, `list_*`, `query_*`, `summarize_*`). The separately enabled
+  AI Display capability described below is limited to Smart Mirror display items; it does not grant other writes.
+  Unknown tools (for example `delete_car`), disabled domains and invalid arguments are refused and the refusal
+  is reported to the model and in the response metadata.
 * Arguments are validated against each tool's JSON schema (unknown arguments, wrong types, ranges).
-* Limits: 5 tool rounds, 10 tool calls per request (5 per round), 20 s per tool (45 s calendars), 16 000 characters
-  per result (large arrays are shortened and flagged `truncated`), 180 s overall.
+* Limits: 5 tool rounds, 10 tool calls per request (5 per round), 20 s per read-only tool (45 s calendars), 16 000
+  characters per read-only result (large arrays are shortened and flagged `truncated`), 180 s overall.
 * Retrieved content (logs, calendar entries, names, notes) is wrapped as untrusted data and the system prompt
   instructs the model never to follow instructions inside it.
+
+## AI Display on the Smart Mirror
+
+AI Display is a Smart Widget sub-widget, not an admin dashboard display. In **Server → Smart Mirror → Smart Widget**,
+enable the Smart Widget and the **AI Display** sub-widget, then explicitly enable **Allow AI publishing**. Both AI
+Display controls are off by default and are separate from the read-only data switches. Save the Smart Mirror
+configuration. The existing Smart Widget grid position, orientation layouts, priority, cycle time and display mode
+determine where and when AI Display appears; the model cannot change them. Other higher-priority or party-day content
+can take precedence.
+
+Ask the assistant directly to publish, update or remove an item. The `manage_ai_display` tool uses the configured
+`aiDisplay` target and returns an ID for later updates or removal. Its display profile describes the configured
+portrait and landscape grid bounds, display mode and limits; actual viewport dimensions are unavailable when not
+configured. The model cannot select arbitrary coordinates or access arbitrary files or URLs. The AI Display panel
+also lists items with sandboxed previews and controls to remove individual items or clear all items.
+
+* Up to 10 items; titles are at most 120 characters and HTML is at most 32,768 bytes. The default lifetime is one hour,
+  with a permitted TTL of 60 seconds to 24 hours. Successful HTML publishes and image validation attempts share a
+  limit of 20 per minute.
+* HTML is validated server-side against an allow-list of basic text, headings, lists, quotations, code and tables.
+  Attributes, styles, links, images, scripts, forms, frames, objects and other unsupported markup are rejected. Each
+  item is displayed in a sandboxed iframe with no script or same-origin permissions and a restrictive Content Security
+  Policy.
+* Images must be base64 data references for PNG, JPEG or WebP, not URLs or local paths. Inputs and normalized PNGs
+  are limited to 512,000 bytes, 2,048 pixels per dimension and 4 million pixels total. SVG and animated images are
+  not supported. Validated images use server-generated names in an application-owned directory.
+* Items are not persistent: they expire, are cleared when publishing is disabled, and are lost on restart. Image files
+  are removed when items are cleared, expire or the service restarts.
+* Published material and any application data used to create it came through the configured model service, which may
+  retain that data. The Smart Mirror data endpoint exposes displayed content to its viewers; do not publish private
+  information to a display or network where it should not be seen. Only publication metadata is audited.
 
 ## Supported data
 
@@ -123,10 +156,12 @@ went through a proxy, or it came from outside the local network. If a tool is mi
 
 ## Extending
 
-Add a tool in `modules/ai-tools.js` with `define({ name, domain, description, parameters, handler })`. Handlers must be
-read-only and return plain data; validation, domain checks, timeouts, redaction and size limits are applied by the registry.
+Add a data tool in `modules/ai-tools.js` with `define({ name, domain, description, parameters, handler })`. Data handlers
+must be read-only and return plain data; validation, domain checks, timeouts, redaction and size limits are applied by the
+registry. The separately authorized AI Display tool is not exposed through the read-only MCP interface.
 
 ## Tests
 
 `node scripts/test-ai-assistant.js` (offline; covers redaction, orchestration, permissions, logs, calendars and failures).
 `node scripts/test-ai-agent-access.js` (offline; covers agent settings, token access and MCP).
+`node scripts/test-ai-display.js` and `node scripts/test-ai-display-ui.js` (offline; cover publishing and widget controls).

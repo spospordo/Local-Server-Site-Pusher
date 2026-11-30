@@ -195,6 +195,7 @@ function getDefaultWidgets() {
       enabled: false,
       area: 'middle-center',
       size: 'large',
+      aiDisplayPublishingEnabled: false,
       // Sub-widget management
       subWidgets: [
         { type: 'rainForecast', enabled: true, priority: 1, cycleTime: 10 },
@@ -206,6 +207,7 @@ function getDefaultWidgets() {
         { type: 'homeAssistantBattery', enabled: true, priority: 3, cycleTime: 15, trackedDevices: [], haRefreshInterval: DEFAULT_HA_REFRESH_INTERVAL_MS },
         { type: 'party', enabled: true, priority: 4, cycleTime: 10 },
         { type: 'medications', enabled: false, priority: 4, cycleTime: 12, selectedUserIds: [], hideDuringParties: false, hideDuringVacations: false },
+        { type: 'aiDisplay', enabled: false, priority: 5, cycleTime: 15 },
         { type: 'spacexLaunch', enabled: true, priority: 5, cycleTime: 12, displayThresholdDays: 7, highlightThresholdHours: 24 },
         {
           type: 'qrCodes',
@@ -1026,6 +1028,10 @@ function getPublicConfig(orientation = null) {
     };
     
     // Add non-sensitive widget-specific data
+    if (widgetKey === 'smartWidget') {
+      publicConfig.widgets[widgetKey].aiDisplayPollingEnabled = widget.aiDisplayPublishingEnabled === true ||
+        (Array.isArray(widget.subWidgets) && widget.subWidgets.some(sw => sw?.type === 'aiDisplay' && sw.enabled === true));
+    }
     if (widgetKey === 'calendar' && widget.calendarUrls) {
       publicConfig.widgets[widgetKey].calendarUrls = widget.calendarUrls;
     }

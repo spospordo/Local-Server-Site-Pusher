@@ -32,6 +32,7 @@ const { createToolRegistry, DOMAINS: AI_DOMAINS } = require('./modules/ai-tools'
 const { createAssistant, normalizeDataAccess } = require('./modules/ai-assistant');
 const { createAgentAccessStore } = require('./modules/ai-agent-access');
 const { createMcpRouter, createMcpGuard } = require('./modules/ai-mcp');
+const { createAiDisplay } = require('./modules/ai-display');
 
 const app = express();
 const trustProxy = Number.parseInt(process.env.TRUST_PROXY || '0', 10);
@@ -929,7 +930,7 @@ aviationstack.setMonthlyLimit(config.flightApi?.monthlyLimit || 100);
 // Initialize Ollama integration module
 const ollama = new OllamaIntegration(configDir);
 
-// Read-only dashboard AI assistant (tool registry + orchestration). See AI_ASSISTANT.md.
+// Dashboard AI assistant (read-only data tools plus separately gated AI Display publishing).
 const aiDefaultTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || process.env.TZ || 'UTC';
 function getAiCalendarFeeds() {
   const widget = (smartMirror.loadConfig().widgets || {}).calendar || {};
@@ -952,8 +953,14 @@ const aiLogService = createLogService(
   buildLogSources({ logger, regenerator: publicFilesRegenerator, appOutput: appOutputStore }),
   text => aiRedactor.redactString(text)
 );
+const aiDisplay = createAiDisplay({
+  directory: path.join(configDir, 'ai-display-images'),
+  getConfig: () => smartMirror.loadConfig(),
+  redact: text => aiRedactor.redactString(text)
+});
 const aiToolRegistry = createToolRegistry({
   redactor: aiRedactor,
+  aiDisplay,
   house, finance, espresso, vidiots, webhooks, flightScheduler,
   calendar: aiCalendar,
   logs: aiLogService,
@@ -980,7 +987,7 @@ const aiAssistant = createAssistant({
   defaultTimeZone: aiDefaultTimeZone,
   // Audit only metadata (tool, domain, outcome, duration): never prompts, arguments or results.
   audit: entry => logger.info(logger.categories.OLLAMA,
-    `AI data access: tool=${entry.tool} domain=${entry.domain || 'n/a'} status=${entry.ok ? 'success' : 'failure(' + entry.kind + ')'} duration=${entry.durationMs}ms`)
+    `AI data access: tool=${entry.tool} domain=${entry.domain || 'n/a'} status=${entry.ok ? 'success' : 'failure(' + entry.kind + ')'} duration=${entry.durationMs}ms${entry.itemId ? ' item=' + entry.itemId : ''}${Number.isInteger(entry.sizeBytes) ? ' sizeBytes=' + entry.sizeBytes : ''}`)
 });
 const aiAgentAccess = createAgentAccessStore({ configDir });
 
@@ -1172,6 +1179,7 @@ const aiAgentRateLimit = rateLimit({
   })
 });
 app.use('/api/mcp', createMcpGuard({ rateLimiter: aiAgentRateLimit }));
+app.use('/admin/api/ollama/chat', bodyParser.json({ limit: '1mb' }));
 app.use(bodyParser.json());
 app.use(bodyParser.urlencoded({ extended: true }));
 app.use('/api/mcp', (err, req, res, next) => {
@@ -8076,8 +8084,13 @@ app.post('/admin/api/ollama/data-access', requireAuth, (req, res) => {
   }
 });
 
-// Send chat prompt to Ollama (text-only, or with read-only tool calling when data access is enabled)
-app.post('/admin/api/ollama/chat', requireAuth, async (req, res) => {
+// Send chat prompt to Ollama; publishing requires the separate display setting and CSRF.
+app.post('/admin/api/ollama/chat', requireAuth, (req, res, next) => {
+  const expected = req.session?.adminCsrfToken;
+  req.aiDisplayCsrfVerified = !!expected && req.get('x-admin-csrf-token') === expected;
+  if (aiDisplay.enabled() && !req.aiDisplayCsrfVerified) return requireAdminCsrf(req, res, next);
+  return next();
+}, async (req, res) => {
   try {
     const { prompt, conversationHistory } = req.body;
     
@@ -8092,8 +8105,10 @@ app.post('/admin/api/ollama/chat', requireAuth, async (req, res) => {
     // Make sure every known credential is masked in anything sent to the model
     aiRedactor.addSecretsFrom(config);
     aiRedactor.addSecretsFrom(ollamaConfig);
+    aiRedactor.addSecretsFrom(smartMirror.loadConfig());
     // Enablement always comes from saved server-side settings, never from the request
-    const result = await aiAssistant.chat(ollamaConfig, prompt, conversationHistory || [], ollamaConfig.dataAccess, req.session);
+    const result = await aiAssistant.chat(ollamaConfig, prompt, conversationHistory || [], ollamaConfig.dataAccess, req.session,
+      { allowPublishing: req.aiDisplayCsrfVerified });
     res.json(result);
   } catch (err) {
     res.status(500).json({ 
@@ -8101,6 +8116,35 @@ app.post('/admin/api/ollama/chat', requireAuth, async (req, res) => {
       error: 'Failed to send prompt: ' + aiRedactor.redactString(err.message)
     });
   }
+});
+
+app.get('/admin/api/ai-display', requireAuth, (req, res) => {
+  try { res.set('Cache-Control', 'no-store'); res.json({ success: true, items: aiDisplay.list() }); }
+  catch (_) { res.status(500).json({ success: false, error: 'Failed to list AI Display items' }); }
+});
+app.delete('/admin/api/ai-display/:id', requireAuth, requireAdminCsrf, (req, res) => {
+  if (!/^[a-f0-9]{32}$/.test(req.params.id)) return res.status(404).json({ success: false, error: 'AI Display item not found' });
+  try {
+    const item = aiDisplay.remove(req.params.id);
+    logger.info(logger.categories.OLLAMA, `AI Display admin removal: item=${item.id} sizeBytes=${item.sizeBytes}`);
+    res.json({ success: true });
+  } catch (err) {
+    const missing = err.message === 'AI Display item not found';
+    res.status(missing ? 404 : 500).json({ success: false, error: missing ? err.message : 'Failed to remove AI Display item' });
+  }
+});
+app.delete('/admin/api/ai-display', requireAuth, requireAdminCsrf, (req, res) => {
+  try {
+    const count = aiDisplay.clear();
+    logger.info(logger.categories.OLLAMA, `AI Display admin clear: count=${count}`);
+    res.json({ success: true });
+  }
+  catch (_) { res.status(500).json({ success: false, error: 'Failed to clear AI Display items' }); }
+});
+app.get('/api/smart-mirror/ai-display/version', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try { res.json({ success: true, version: aiDisplay.version() }); }
+  catch (_) { res.status(500).json({ success: false, error: 'AI Display unavailable' }); }
 });
 
 app.get('/admin/api/ai-agent-access', requireAuth, (req, res) => {
@@ -8200,6 +8244,19 @@ app.get('/api/smart-mirror/config', (req, res) => {
 
 // Save Smart Mirror configuration (admin endpoint - auth required)
 app.post('/admin/api/smart-mirror/config', requireAuth, (req, res) => {
+  const previous = smartMirror.loadConfig().widgets?.smartWidget || {};
+  const next = req.body?.widgets?.smartWidget || {};
+  const hasDisplay = widget => Array.isArray(widget.subWidgets) &&
+    widget.subWidgets.some(s => s?.type === 'aiDisplay' && s.enabled === true);
+  if ((previous.aiDisplayPublishingEnabled === true) !== (next.aiDisplayPublishingEnabled === true) ||
+      (next.aiDisplayPublishingEnabled === true && next.enabled === true && hasDisplay(next) &&
+       !(previous.enabled === true && hasDisplay(previous)))) {
+    return requireAdminCsrf(req, res, () => saveSmartMirrorConfig(req, res));
+  }
+  return saveSmartMirrorConfig(req, res);
+});
+
+function saveSmartMirrorConfig(req, res) {
   const requestContext = {
     ip: req.ip || req.connection.remoteAddress,
     user: req.session?.user || 'unknown',
@@ -8229,6 +8286,7 @@ app.post('/admin/api/smart-mirror/config', requireAuth, (req, res) => {
     const result = smartMirror.saveConfig(newConfig);
     
     if (result.success) {
+      aiDisplay.sync();
       // Sync the AviationStack monthly limit whenever settings are saved
       aviationstack.setMonthlyLimit(newConfig.flightApi?.monthlyLimit || 100);
       console.log('✅ [Smart Mirror] Configuration saved successfully');
@@ -8244,7 +8302,7 @@ app.post('/admin/api/smart-mirror/config', requireAuth, (req, res) => {
     logger.error(logger.categories.SMART_MIRROR, `Config save error: ${err.message} (stack: ${err.stack})`);
     res.status(500).json({ success: false, error: 'Failed to save Smart Mirror configuration' });
   }
-});
+}
 
 // Get full Smart Mirror configuration (admin endpoint - auth required)
 app.get('/admin/api/smart-mirror/config', requireAuth, (req, res) => {
@@ -9815,6 +9873,14 @@ app.get('/api/smart-mirror/smart-widget', async (req, res) => {
         let subWidgetData = null;
         
         switch (subWidget.type) {
+          case 'aiDisplay': {
+            if (aiDisplay.enabled() && !activeSubWidgets.some(widget => widget.type === 'aiDisplay')) {
+              const items = aiDisplay.list();
+              if (items.length) subWidgetData = { type: 'aiDisplay', items,
+                priority: subWidget.priority, cycleTime: subWidget.cycleTime || 10 };
+            }
+            break;
+          }
           case 'rainForecast':
             // Check for rain in forecast
             if (smartWidgetConfig.apiKey && smartWidgetConfig.location) {
@@ -10770,7 +10836,7 @@ app.get('/api/smart-mirror/smart-widget', async (req, res) => {
         
         if (subWidgetData) {
           // Add estimated content size for adaptive display mode
-          subWidgetData.contentSize = estimateContentSize(subWidgetData);
+          subWidgetData.contentSize = subWidgetData.type === 'aiDisplay' ? 'large' : estimateContentSize(subWidgetData);
           activeSubWidgets.push(subWidgetData);
         }
       } catch (err) {
@@ -10778,6 +10844,15 @@ app.get('/api/smart-mirror/smart-widget', async (req, res) => {
       }
     }
     
+    // Other sub-widgets may have awaited network calls after AI Display was read.
+    // Refresh it immediately before responding so disabled/expired content is not returned.
+    const displayIndex = activeSubWidgets.findIndex(widget => widget.type === 'aiDisplay');
+    if (displayIndex !== -1) {
+      const currentItems = aiDisplay.enabled() ? aiDisplay.list() : [];
+      if (currentItems.length) activeSubWidgets[displayIndex].items = currentItems;
+      else activeSubWidgets.splice(displayIndex, 1);
+    }
+
     // Sort by priority
     activeSubWidgets.sort((a, b) => a.priority - b.priority);
 

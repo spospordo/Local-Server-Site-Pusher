@@ -1298,6 +1298,11 @@
         let refreshInterval = null;
         let smartWidgetCycleInterval = null; // Timer for Smart Widget cycling (setTimeout, not setInterval)
         let haRefreshTimer = null; // Independent timer for HA battery/smart-widget refresh
+        let aiDisplayPollTimer = null;
+        let aiDisplayVersion = null;
+        let aiDisplayPollPending = false;
+        let aiDisplayExpiryTimer = null;
+        let aiDisplayExpiryDeadline = Infinity;
         let currentOrientation = 'portrait'; // Track current orientation
         let configLastFetched = 0; // Timestamp of last successful config fetch
         const CONFIG_STALE_THRESHOLD_MS = 30000; // Re-fetch config if older than 30 s
@@ -1505,6 +1510,7 @@
                         clearInterval(haRefreshTimer);
                         haRefreshTimer = null;
                     }
+                    reconcileAiDisplayPolling();
 
                     // Set up refresh interval
                     if (config.refreshInterval && config.refreshInterval > 0) {
@@ -1661,6 +1667,35 @@
             return titles[type] || type.charAt(0).toUpperCase() + type.slice(1);
         }
 
+        function reconcileAiDisplayPolling() {
+            const smartConfig = config?.widgets?.smartWidget;
+            const shouldPoll = smartConfig?.enabled === true && smartConfig.aiDisplayPollingEnabled === true;
+            if (shouldPoll && !aiDisplayPollTimer) {
+                aiDisplayVersion = null;
+                aiDisplayPollTimer = setInterval(pollAiDisplay, 30000);
+            } else if (!shouldPoll && aiDisplayPollTimer) {
+                clearInterval(aiDisplayPollTimer);
+                aiDisplayPollTimer = null;
+                aiDisplayVersion = null;
+            }
+        }
+
+        function applyRefreshedConfig(newConfig) {
+            const wasSmartWidgetEnabled = config.widgets?.smartWidget?.enabled === true;
+            config = newConfig;
+            configLastFetched = Date.now();
+            reconcileAiDisplayPolling();
+            if (wasSmartWidgetEnabled !== (config.widgets?.smartWidget?.enabled === true)) {
+                if (smartWidgetCycleInterval) {
+                    clearTimeout(smartWidgetCycleInterval);
+                    smartWidgetCycleInterval = null;
+                }
+                renderDashboard();
+                return true;
+            }
+            return false;
+        }
+
         // Update all dynamic widgets
         async function updateWidgets() {
             if (!config || !config.widgets) return;
@@ -1673,8 +1708,7 @@
                     const response = await fetch(`/api/smart-mirror/config?orientation=${currentOrientation}`);
                     const data = await response.json();
                     if (data.success && data.config) {
-                        config = data.config;
-                        configLastFetched = Date.now();
+                        if (applyRefreshedConfig(data.config)) return;
                     }
                 } catch (error) {
                     console.warn('[Smart Mirror] Failed to refresh config, using cached version:', error);
@@ -3387,11 +3421,33 @@
         }
         
         // Smart Widget - Container for multiple sub-widgets
+        async function pollAiDisplay() {
+            const content = document.getElementById('widget-smartWidget');
+            if (!content || aiDisplayPollPending) return;
+            aiDisplayPollPending = true;
+            try {
+                const response = await fetch('/api/smart-mirror/ai-display/version', { cache: 'no-store' });
+                const data = await response.json();
+                if (response.ok && data.success && typeof data.version === 'string' && data.version !== aiDisplayVersion) {
+                    const configResponse = await fetch(`/api/smart-mirror/config?orientation=${currentOrientation}`, { cache: 'no-store' });
+                    const configData = await configResponse.json();
+                    if (!configResponse.ok || !configData.success || !configData.config) return;
+                    const rerendered = applyRefreshedConfig(configData.config);
+                    if (rerendered || await updateSmartWidget(content, config.widgets.smartWidget)) aiDisplayVersion = data.version;
+                }
+            } catch (error) {
+                console.error('Error polling AI Display:', error);
+            } finally {
+                aiDisplayPollPending = false;
+            }
+        }
+
         async function updateSmartWidget(content, widgetConfig) {
             try {
                 // Fetch aggregated sub-widget data
                 const response = await fetch('/api/smart-mirror/smart-widget');
                 const data = await response.json();
+                if (!content.isConnected) return false;
                 
                 if (!data.success) {
                     throw new Error(data.error || 'Failed to fetch Smart Widget data');
@@ -3427,7 +3483,7 @@
                         clearTimeout(smartWidgetCycleInterval);
                         smartWidgetCycleInterval = null;
                     }
-                    return;
+                    return true;
                 }
                 
                 // Create container based on display mode
@@ -3616,7 +3672,7 @@
                         cycleSubWidget(content, subWidgets);
                     }
                 }
-                
+                return true;
             } catch (error) {
                 console.error('Error fetching Smart Widget data:', error);
                 const errorDiv = document.createElement('div');
@@ -3635,6 +3691,7 @@
                 
                 content.innerHTML = '';
                 content.appendChild(errorDiv);
+                return false;
             }
         }
         
@@ -3696,6 +3753,10 @@
                 case 'qrCodes':
                     innerContent = renderQrCodes(subWidget.data);
                     break;
+                case 'aiDisplay':
+                    innerContent = renderAiDisplay(subWidget.items);
+                    container.style.height = '100%';
+                    break;
                 default:
                     return null;
             }
@@ -3707,6 +3768,65 @@
             
             // Wrap the inner content in the styled container
             container.appendChild(innerContent);
+            return container;
+        }
+
+        function scheduleAiDisplayExpiry(deadline) {
+            if (deadline >= aiDisplayExpiryDeadline) return;
+            if (aiDisplayExpiryTimer) clearTimeout(aiDisplayExpiryTimer);
+            aiDisplayExpiryDeadline = deadline;
+            aiDisplayExpiryTimer = setTimeout(expireAiDisplayItems, Math.min(Math.max(0, deadline - Date.now()), 2147483647));
+        }
+
+        function expireAiDisplayItems() {
+            aiDisplayExpiryTimer = null;
+            aiDisplayExpiryDeadline = Infinity;
+            const now = Date.now();
+            document.querySelectorAll('.ai-display-item[data-expires-at]').forEach(card => {
+                const deadline = Number(card.dataset.expiresAt);
+                if (deadline <= now) card.remove();
+                else scheduleAiDisplayExpiry(deadline);
+            });
+        }
+
+        function renderAiDisplay(items) {
+            const container = document.createElement('div');
+            container.style.cssText = 'height:100%;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:12px';
+            (Array.isArray(items) ? items : []).forEach(item => {
+                const expires = Date.parse(item.expiresAt);
+                if (Number.isFinite(expires) && expires <= Date.now()) return;
+                const card = document.createElement('div');
+                card.className = 'ai-display-item';
+                card.style.cssText = 'min-height:160px;flex:1;display:flex;flex-direction:column';
+                const title = document.createElement('div');
+                title.textContent = item.title || 'AI Display';
+                card.appendChild(title);
+                const frame = document.createElement('iframe');
+                frame.setAttribute('sandbox', '');
+                frame.title = item.title || 'AI Display';
+                frame.style.cssText = 'width:100%;height:100%;min-height:130px;border:0;background:transparent';
+                const template = document.createElement('template');
+                if (item.type === 'html') {
+                    // This inert template is serialized only into the sandboxed document.
+                    template.innerHTML = typeof item.content === 'string' ? item.content : '';
+                } else if (item.type === 'image') {
+                    const image = document.createElement('img');
+                    if (/^data:image\/(?:png|jpeg|webp);base64,[a-z0-9+/=]+$/i.test(item.content || '')) {
+                        image.setAttribute('src', item.content);
+                    }
+                    image.style.cssText = 'max-width:100%;max-height:100%;object-fit:contain';
+                    template.content.appendChild(image);
+                } else {
+                    return;
+                }
+                frame.srcdoc = '<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'"><style>html,body{margin:0;color:white;font-family:sans-serif}img{max-width:100%}</style></head><body>' + template.innerHTML + '</body></html>';
+                card.appendChild(frame);
+                container.appendChild(card);
+                if (Number.isFinite(expires)) {
+                    card.dataset.expiresAt = String(expires);
+                    scheduleAiDisplayExpiry(expires);
+                }
+            });
             return container;
         }
         
@@ -6127,6 +6247,8 @@
             if (haRefreshTimer) {
                 clearInterval(haRefreshTimer);
             }
+            if (aiDisplayPollTimer) clearInterval(aiDisplayPollTimer);
+            if (aiDisplayExpiryTimer) clearTimeout(aiDisplayExpiryTimer);
             if (clockInterval) {
                 clearInterval(clockInterval);
             }
