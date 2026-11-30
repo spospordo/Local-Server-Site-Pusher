@@ -8116,7 +8116,7 @@ app.get('/admin/api/ai-agent-access', requireAuth, (req, res) => {
   });
 });
 
-app.post('/admin/api/ai-agent-access', requireAuth, (req, res) => {
+app.post('/admin/api/ai-agent-access', requireAuth, requireAdminCsrf, (req, res) => {
   try {
     const result = aiAgentAccess.update(req.body || {});
     if (!result.success) return res.status(400).json(result);
@@ -8128,7 +8128,7 @@ app.post('/admin/api/ai-agent-access', requireAuth, (req, res) => {
   }
 });
 
-app.post('/admin/api/ai-agent-access/token', requireAuth, (req, res) => {
+app.post('/admin/api/ai-agent-access/token', requireAuth, requireAdminCsrf, (req, res) => {
   res.set('Cache-Control', 'no-store');
   try {
     const result = aiAgentAccess.generateToken();
@@ -8139,7 +8139,7 @@ app.post('/admin/api/ai-agent-access/token', requireAuth, (req, res) => {
   }
 });
 
-app.delete('/admin/api/ai-agent-access/token', requireAuth, (req, res) => {
+app.delete('/admin/api/ai-agent-access/token', requireAuth, requireAdminCsrf, (req, res) => {
   try {
     aiAgentAccess.revokeToken();
     logger.info(logger.categories.OLLAMA, 'AI agent access token revoked');

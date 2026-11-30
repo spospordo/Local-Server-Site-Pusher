@@ -23,6 +23,17 @@ function rpcError(res, status, code, message, id = null) {
   return res.status(status).json({ jsonrpc: '2.0', id, error: { code, message } });
 }
 
+function bearerToken(header) {
+  if (typeof header !== 'string' || header.slice(0, 6).toLowerCase() !== 'bearer' ||
+      header.length < 8 || !/\s/.test(header[6])) return undefined;
+  let start = 6;
+  while (start < header.length && /\s/.test(header[start])) start++;
+  if (start === header.length) start--;
+  if (start <= 6) return undefined;
+  const token = header.slice(start);
+  return /[\r\n\u2028\u2029]/.test(token) ? undefined : token;
+}
+
 function createMcpGuard({ rateLimiter, isAllowedAddress = isLocalNetworkAddress } = {}) {
   const guard = express.Router();
   const limiter = rateLimiter || rateLimit({
@@ -64,8 +75,7 @@ function createMcpRouter({ registry, redactor, store, version, rateLimiter, befo
   router.post('/', async (req, res) => {
     let id = null;
     try {
-      const match = (req.headers.authorization || '').match(/^Bearer\s+(.+)$/i);
-      const access = store.checkAccess(match ? match[1] : undefined);
+      const access = store.checkAccess(bearerToken(req.headers.authorization));
       if (!access.ok) {
         if (onDenied) onDenied(req, access.reason);
         if (access.status === 401) res.set('WWW-Authenticate', 'Bearer');

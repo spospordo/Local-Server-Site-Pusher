@@ -106,6 +106,7 @@ AI agents can use the same read-only tools over MCP. Agent access is off by defa
 domain settings, separate from the dashboard assistant. In **AI Agent Access (MCP, read-only)**, enable access, select
 the domains agents may read, and generate a token. The token is shown only once and stored only as a hash; regenerating
 or revoking it invalidates the old token.
+The dashboard's agent settings and token changes require the admin session and an admin CSRF token.
 
 Connections must come directly from the local network: reverse proxies, browsers and outside addresses are refused.
 Use `http://<server-lan-ip>:3000/api/mcp` with the server's local address. For Hermes:

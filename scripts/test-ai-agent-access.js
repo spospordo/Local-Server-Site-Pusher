@@ -50,7 +50,7 @@ const registry = createToolRegistry({
   now: Date.now
 });
 
-async function start(store, extra = {}, { guardBeforeParser = false } = {}) {
+async function start(store, extra = {}, { guardBeforeParser = false, authorizationOverride } = {}) {
   const app = express();
   if (guardBeforeParser) app.use('/api/mcp', createMcpGuard({ rateLimiter: extra.rateLimiter, isAllowedAddress: extra.isAllowedAddress }));
   app.use(bodyParser.json());
@@ -62,6 +62,10 @@ async function start(store, extra = {}, { guardBeforeParser = false } = {}) {
       get() { throw new Error('Router accessed session'); },
       set() { throw new Error('Router modified session'); }
     });
+    next();
+  });
+  if (authorizationOverride !== undefined) app.use((req, res, next) => {
+    req.headers.authorization = authorizationOverride;
     next();
   });
   app.use('/api/mcp', createMcpRouter({ store, registry, redactor, version: 'test-version', ...extra, checksAlreadyApplied: guardBeforeParser }));
@@ -278,6 +282,19 @@ test('unexpected tool exceptions return a generic JSON-RPC error', async () => {
   assert.strictEqual(res.status, 200);
   assert.deepStrictEqual(res.json, { jsonrpc: '2.0', id: 42, error: { code: -32603, message: 'Internal error' } });
   assert(!res.text.includes(SECRET));
+});
+
+test('bearer parsing accepts case and whitespace and handles long malformed headers linearly', async () => {
+  const store = makeStore();
+  store.update({ enabled: true });
+  const { token } = store.generateToken();
+  const valid = await start(store, {}, { authorizationOverride: 'bEaReR \t' + token });
+  assert.strictEqual((await request(valid, { body: rpc('ping') })).status, 200);
+  const invalid = await start(store, {}, { authorizationOverride: 'Bearer' + ' '.repeat(200000) + 'x\nx' });
+  const res = await request(invalid, { body: rpc('ping') });
+  assert.strictEqual(res.status, 401);
+  assert.strictEqual(res.json.error.code, -32001);
+  assert.strictEqual(res.headers['www-authenticate'], 'Bearer');
 });
 
 test('upstream MCP parser error handler returns JSON-RPC for malformed JSON', async () => {

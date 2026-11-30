@@ -24439,6 +24439,15 @@
             }
         }
 
+        async function aiAgentGetCsrfToken() {
+            const response = await fetch('/admin/api/csrf-token');
+            const result = await response.json();
+            if (!response.ok || !result.csrfToken) {
+                throw new Error(result.error || 'Failed to verify admin security token.');
+            }
+            return result.csrfToken;
+        }
+
         async function aiAgentSaveSettings(checkbox) {
             const status = document.getElementById('aiAgentStatus');
             const update = checkbox.id === 'aiAgentEnabled'
@@ -24446,9 +24455,10 @@
                 : { domains: { [checkbox.dataset.domain]: checkbox.checked } };
             checkbox.disabled = true;
             try {
+                const csrfToken = await aiAgentGetCsrfToken();
                 const response = await fetch('/admin/api/ai-agent-access', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: { 'Content-Type': 'application/json', 'X-Admin-CSRF-Token': csrfToken },
                     body: JSON.stringify(update)
                 });
                 const result = await response.json();
@@ -24469,7 +24479,11 @@
             aiAgentTokenBusy = true;
             aiAgentUpdateTokenControls();
             try {
-                const response = await fetch('/admin/api/ai-agent-access/token', { method: 'POST' });
+                const csrfToken = await aiAgentGetCsrfToken();
+                const response = await fetch('/admin/api/ai-agent-access/token', {
+                    method: 'POST',
+                    headers: { 'X-Admin-CSRF-Token': csrfToken }
+                });
                 const result = await response.json();
                 if (!response.ok || !result.success) throw new Error(result.error || 'Failed to generate token');
                 aiAgentUpdateTokenStatus(true, result.tokenCreatedAt);
@@ -24491,7 +24505,11 @@
             aiAgentTokenBusy = true;
             aiAgentUpdateTokenControls();
             try {
-                const response = await fetch('/admin/api/ai-agent-access/token', { method: 'DELETE' });
+                const csrfToken = await aiAgentGetCsrfToken();
+                const response = await fetch('/admin/api/ai-agent-access/token', {
+                    method: 'DELETE',
+                    headers: { 'X-Admin-CSRF-Token': csrfToken }
+                });
                 const result = await response.json();
                 if (!response.ok || !result.success) throw new Error(result.error || 'Failed to revoke token');
                 aiAgentClearToken();
