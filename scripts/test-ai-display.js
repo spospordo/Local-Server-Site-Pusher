@@ -179,9 +179,9 @@ async function main() {
     let restricted;
     try {
       widget.aiDisplayPublishingEnabled = false;
-      fs.readdirSync = (dir, ...args) => {
+      fs.readdirSync = dir => {
         if (dir === storageDir) throw Object.assign(new Error('read-only'), { code: 'EACCES' });
-        return read(dir, ...args);
+        throw new Error('Unexpected directory read during storage test');
       };
       restricted = createAiDisplay({ directory: storageDir, getConfig: () => config, now: () => clock });
       assert.deepStrictEqual(restricted.list(), []);
@@ -204,9 +204,9 @@ async function main() {
     const mkdir = fs.mkdirSync;
     let restricted;
     try {
-      fs.mkdirSync = (dir, ...args) => {
+      fs.mkdirSync = dir => {
         if (dir === storageDir) throw Object.assign(new Error('read-only'), { code: 'EROFS' });
-        return mkdir(dir, ...args);
+        throw new Error('Unexpected directory creation during storage test');
       };
       restricted = createAiDisplay({ directory: storageDir, getConfig: () => config, now: () => clock });
       await assert.rejects(restricted.publish({ ...input, type: 'image', content: 'data:image/png;base64,YQ==' }),
@@ -220,9 +220,9 @@ async function main() {
     const png = await sharp({ create: { width: 1, height: 1, channels: 3, background: '#fff' } }).png().toBuffer();
     const write = fs.writeFileSync;
     try {
-      fs.writeFileSync = (file, ...args) => {
+      fs.writeFileSync = file => {
         if (path.dirname(file) === directory) throw Object.assign(new Error('read-only'), { code: 'EROFS' });
-        return write(file, ...args);
+        throw new Error('Unexpected file write during storage test');
       };
       await assert.rejects(display.publish({ ...input, type: 'image', content: `data:image/png;base64,${png.toString('base64')}` }),
         /storage unavailable.*permissions/);
