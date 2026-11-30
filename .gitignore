@@ -50,3 +50,6 @@ config/remote-devices.json.enc
 
 # AI assistant retained application output (redacted)
 config/ai-assistant/
+config/ai-agent-access.json
+config/ai-agent-access.json.tmp
+config/ai-agent-access.json.*.tmp

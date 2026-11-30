@@ -60,6 +60,7 @@ Settings sources: `main` (config.json), `smart_mirror`, `ollama`, `sftp`, `webho
 
 Tools return `source`, `retrievedAt`, redaction and truncation information. Totals and summaries (balances, maintenance
 cost, latest odometer, calendar counts) are computed in application code.
+When get_cars is called with since/until, it also returns the maintenance count and cost for that period (summary.inRange per vehicle, allVehiclesInRange overall).
 
 ### Calendars
 
@@ -99,6 +100,26 @@ process's own output is collected; no Docker socket or host log access is used o
   domains you are comfortable sending to that service; domains marked 🔒 are sensitive.
 * The chat history shown in the dashboard is kept in the browser's local storage, as before.
 
+## AI agent access (MCP)
+
+AI agents can use the same read-only tools over MCP. Agent access is off by default and has its own master switch and
+domain settings, separate from the dashboard assistant. In **AI Agent Access (MCP, read-only)**, enable access, select
+the domains agents may read, and generate a token. The token is shown only once and stored only as a hash; regenerating
+or revoking it invalidates the old token.
+
+Connections must come directly from the local network: reverse proxies, browsers and outside addresses are refused.
+Use `http://<server-lan-ip>:3000/api/mcp` with the server's local address. For Hermes:
+
+```sh
+hermes -p <profile> mcp add lssp --url http://<server-lan-ip>:3000/api/mcp --auth header
+```
+
+Paste the token when prompted; Hermes stores it in the profile's `.env` as `MCP_LSSP_API_KEY`. Check the connection with
+`hermes -p <profile> mcp test lssp`.
+
+Troubleshooting: 401 means the token is wrong or old. 403 means access is off, no token has been generated, the request
+went through a proxy, or it came from outside the local network. If a tool is missing, enable its domain for agents.
+
 ## Extending
 
 Add a tool in `modules/ai-tools.js` with `define({ name, domain, description, parameters, handler })`. Handlers must be
@@ -107,3 +128,4 @@ read-only and return plain data; validation, domain checks, timeouts, redaction 
 ## Tests
 
 `node scripts/test-ai-assistant.js` (offline; covers redaction, orchestration, permissions, logs, calendars and failures).
+`node scripts/test-ai-agent-access.js` (offline; covers agent settings, token access and MCP).
