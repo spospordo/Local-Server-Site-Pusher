@@ -3349,6 +3349,34 @@
                     <p class="help-text" id="ollamaDataAccessStatus" style="margin-top:0.5rem;"></p>
                 </div>
 
+                <div class="section-divider"></div>
+
+                <div class="finance-subsection">
+                    <h3>🤖 AI Agent Access (MCP, read-only)</h3>
+                    <p class="help-text">Lets AI agents on your local network (for example Hermes) use the same read-only tools over MCP with a token. Separate from the assistant above: its switch and domains don't apply here, and these don't apply there. Requests through a reverse proxy, from a browser or from outside your network are refused. See AI_ASSISTANT.md.</p>
+                    <div class="form-group">
+                        <label style="display:flex; align-items:center; gap:0.5rem;">
+                            <input type="checkbox" id="aiAgentEnabled" onchange="aiAgentSaveSettings(this)">
+                            <strong>Enable AI agent access</strong>
+                        </label>
+                    </div>
+                    <p>MCP endpoint (use the server's local address): <span id="aiAgentEndpoint">-</span></p>
+                    <p id="aiAgentTokenStatus">Token: loading...</p>
+                    <button type="button" class="btn" id="aiAgentGenerateToken" onclick="aiAgentGenerateToken()" disabled>Generate token</button>
+                    <button type="button" class="btn" id="aiAgentRevokeToken" onclick="aiAgentRevokeToken()" style="display:none;" disabled>Revoke token</button>
+                    <div id="aiAgentTokenOnce" class="form-group" style="display:none; margin-top:0.5rem;">
+                        <label for="aiAgentTokenValue">Copy this token now. It won't be shown again.</label>
+                        <input type="text" id="aiAgentTokenValue" readonly>
+                        <button type="button" class="btn" onclick="aiAgentCopyToken()">Copy</button>
+                    </div>
+                    <p id="aiAgentLastUsed">Last used by an agent: not since the server started</p>
+                    <p class="help-text">Domains agents may read. 🔒 domains hold private data, and agents may relay answers through chat apps that aren't end-to-end encrypted, so leave those off unless you're comfortable with that.</p>
+                    <div id="aiAgentDomains" style="display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:0.5rem;">
+                        <em>Loading data domains...</em>
+                    </div>
+                    <p class="help-text" id="aiAgentStatus" style="margin-top:0.5rem;" role="status"></p>
+                </div>
+
                 <!-- Prompt & Response Section -->
                 <div class="finance-subsection">
                     <h3>💬 AI Interaction</h3>
@@ -24204,6 +24232,7 @@
             
             // Load conversation history from localStorage (temporary until backend storage is implemented)
             loadOllamaDataAccess();
+            aiAgentLoadSettings();
 
             const savedHistory = localStorage.getItem('ollamaConversationHistory');
             if (savedHistory) {
@@ -24348,6 +24377,175 @@
                 status.textContent = result.success ? 'Data access settings saved.' : 'Error: ' + (result.error || 'Unknown error');
             } catch (err) {
                 status.textContent = 'Error saving data access settings: ' + err.message;
+            }
+        }
+
+        let aiAgentSettingsLoaded = false;
+        let aiAgentTokenBusy = false;
+        let aiAgentLoadSequence = 0;
+
+        function aiAgentUpdateTokenControls() {
+            const disabled = !aiAgentSettingsLoaded || aiAgentTokenBusy;
+            document.getElementById('aiAgentGenerateToken').disabled = disabled;
+            document.getElementById('aiAgentRevokeToken').disabled = disabled;
+        }
+
+        function aiAgentUpdateSettingsControls() {
+            const disabled = !aiAgentSettingsLoaded;
+            document.getElementById('aiAgentEnabled').disabled = disabled;
+            document.querySelectorAll('.aiAgent-domain-toggle').forEach(cb => { cb.disabled = disabled; });
+        }
+
+        function aiAgentUpdateTokenStatus(hasToken, createdAt) {
+            document.getElementById('aiAgentTokenStatus').textContent = hasToken
+                ? 'Token: set (created ' + (createdAt ? new Date(createdAt).toLocaleString() : 'unknown') + ')'
+                : 'Token: not set';
+            const generate = document.getElementById('aiAgentGenerateToken');
+            generate.dataset.hasToken = hasToken ? 'true' : 'false';
+            generate.textContent = hasToken ? 'Regenerate token' : 'Generate token';
+            document.getElementById('aiAgentRevokeToken').style.display = hasToken ? '' : 'none';
+        }
+
+        function aiAgentClearToken() {
+            document.getElementById('aiAgentTokenValue').value = '';
+            document.getElementById('aiAgentTokenOnce').style.display = 'none';
+        }
+
+        async function aiAgentLoadSettings() {
+            const container = document.getElementById('aiAgentDomains');
+            if (!container || aiAgentTokenBusy) return;
+            const sequence = ++aiAgentLoadSequence;
+            aiAgentSettingsLoaded = false;
+            aiAgentUpdateSettingsControls();
+            aiAgentUpdateTokenControls();
+            aiAgentClearToken();
+            try {
+                const response = await fetch('/admin/api/ai-agent-access');
+                const data = await response.json();
+                if (sequence !== aiAgentLoadSequence) return;
+                if (!response.ok || !data.success) throw new Error(data.error || 'Failed to load settings');
+                document.getElementById('aiAgentEnabled').checked = !!data.enabled;
+                document.getElementById('aiAgentEndpoint').textContent = window.location.origin + data.endpointPath;
+                aiAgentUpdateTokenStatus(data.hasToken, data.tokenCreatedAt);
+                document.getElementById('aiAgentLastUsed').textContent = 'Last used by an agent: ' +
+                    (data.lastUsedAt ? new Date(data.lastUsedAt).toLocaleString() : 'not since the server started');
+                container.innerHTML = data.domains.map(d => `
+                    <label title="${escapeHtml(d.description)}" style="display:flex; align-items:flex-start; gap:0.5rem;">
+                        <input type="checkbox" class="aiAgent-domain-toggle" data-domain="${escapeHtml(d.id)}" ${d.enabled ? 'checked' : ''} onchange="aiAgentSaveSettings(this)">
+                        <span>${escapeHtml(d.label)}${d.sensitive ? ' 🔒' : ''}<br><small class="help-text">${escapeHtml(d.description)}</small></span>
+                    </label>`).join('');
+                aiAgentSettingsLoaded = true;
+                aiAgentUpdateSettingsControls();
+                document.getElementById('aiAgentStatus').textContent = '';
+            } catch (err) {
+                if (sequence !== aiAgentLoadSequence) return;
+                document.getElementById('aiAgentTokenStatus').textContent = 'Token: unavailable';
+                container.innerHTML = '<em>Could not load agent access settings: ' + escapeHtml(err.message) + '</em>';
+                document.getElementById('aiAgentStatus').textContent = 'Error: ' + err.message;
+            } finally {
+                aiAgentUpdateSettingsControls();
+                if (sequence === aiAgentLoadSequence) aiAgentUpdateTokenControls();
+            }
+        }
+
+        async function aiAgentGetCsrfToken() {
+            const response = await fetch('/admin/api/csrf-token');
+            const result = await response.json();
+            if (!response.ok || !result.csrfToken) {
+                throw new Error(result.error || 'Failed to verify admin security token.');
+            }
+            return result.csrfToken;
+        }
+
+        async function aiAgentSaveSettings(checkbox) {
+            const status = document.getElementById('aiAgentStatus');
+            if (!aiAgentSettingsLoaded) {
+                checkbox.checked = !checkbox.checked;
+                return;
+            }
+            const update = checkbox.id === 'aiAgentEnabled'
+                ? { enabled: checkbox.checked }
+                : { domains: { [checkbox.dataset.domain]: checkbox.checked } };
+            checkbox.disabled = true;
+            try {
+                const csrfToken = await aiAgentGetCsrfToken();
+                const response = await fetch('/admin/api/ai-agent-access', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-Admin-CSRF-Token': csrfToken },
+                    body: JSON.stringify(update)
+                });
+                const result = await response.json();
+                if (!response.ok || !result.success) throw new Error(result.error || 'Failed to save settings');
+                status.textContent = 'AI agent access settings saved.';
+            } catch (err) {
+                checkbox.checked = !checkbox.checked;
+                status.textContent = 'Error: ' + err.message;
+            } finally {
+                checkbox.disabled = false;
+            }
+        }
+
+        async function aiAgentGenerateToken() {
+            const button = document.getElementById('aiAgentGenerateToken');
+            if (!aiAgentSettingsLoaded || aiAgentTokenBusy) return;
+            if (button.dataset.hasToken === 'true' && !confirm('Create a new token? Agents using the current token stop working until you give them the new one.')) return;
+            aiAgentTokenBusy = true;
+            aiAgentUpdateTokenControls();
+            try {
+                const csrfToken = await aiAgentGetCsrfToken();
+                const response = await fetch('/admin/api/ai-agent-access/token', {
+                    method: 'POST',
+                    headers: { 'X-Admin-CSRF-Token': csrfToken }
+                });
+                const result = await response.json();
+                if (!response.ok || !result.success) throw new Error(result.error || 'Failed to generate token');
+                aiAgentUpdateTokenStatus(true, result.tokenCreatedAt);
+                document.getElementById('aiAgentTokenValue').value = result.token;
+                document.getElementById('aiAgentTokenOnce').style.display = 'block';
+                document.getElementById('aiAgentStatus').textContent = '';
+            } catch (err) {
+                aiAgentSettingsLoaded = false;
+                document.getElementById('aiAgentStatus').textContent = 'Error: ' + err.message;
+            } finally {
+                aiAgentTokenBusy = false;
+                aiAgentUpdateTokenControls();
+            }
+        }
+
+        async function aiAgentRevokeToken() {
+            if (!aiAgentSettingsLoaded || aiAgentTokenBusy) return;
+            if (!confirm('Revoke the token? Agents using it will no longer have access.')) return;
+            aiAgentTokenBusy = true;
+            aiAgentUpdateTokenControls();
+            try {
+                const csrfToken = await aiAgentGetCsrfToken();
+                const response = await fetch('/admin/api/ai-agent-access/token', {
+                    method: 'DELETE',
+                    headers: { 'X-Admin-CSRF-Token': csrfToken }
+                });
+                const result = await response.json();
+                if (!response.ok || !result.success) throw new Error(result.error || 'Failed to revoke token');
+                aiAgentClearToken();
+                aiAgentUpdateTokenStatus(false, null);
+                document.getElementById('aiAgentStatus').textContent = '';
+            } catch (err) {
+                aiAgentSettingsLoaded = false;
+                document.getElementById('aiAgentStatus').textContent = 'Error: ' + err.message;
+            } finally {
+                aiAgentTokenBusy = false;
+                aiAgentUpdateTokenControls();
+            }
+        }
+
+        async function aiAgentCopyToken() {
+            const input = document.getElementById('aiAgentTokenValue');
+            try {
+                await navigator.clipboard.writeText(input.value);
+            } catch (err) {
+                input.select();
+                if (typeof document.execCommand !== 'function' || !document.execCommand('copy')) {
+                    document.getElementById('aiAgentStatus').textContent = 'Error: Could not copy token.';
+                }
             }
         }
 

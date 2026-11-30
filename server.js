@@ -30,6 +30,8 @@ const { AppOutputStore, buildLogSources, createLogService } = require('./modules
 const { createCalendarService } = require('./modules/ai-calendar');
 const { createToolRegistry, DOMAINS: AI_DOMAINS } = require('./modules/ai-tools');
 const { createAssistant, normalizeDataAccess } = require('./modules/ai-assistant');
+const { createAgentAccessStore } = require('./modules/ai-agent-access');
+const { createMcpRouter, createMcpGuard } = require('./modules/ai-mcp');
 
 const app = express();
 const trustProxy = Number.parseInt(process.env.TRUST_PROXY || '0', 10);
@@ -980,6 +982,7 @@ const aiAssistant = createAssistant({
   audit: entry => logger.info(logger.categories.OLLAMA,
     `AI data access: tool=${entry.tool} domain=${entry.domain || 'n/a'} status=${entry.ok ? 'success' : 'failure(' + entry.kind + ')'} duration=${entry.durationMs}ms`)
 });
+const aiAgentAccess = createAgentAccessStore({ configDir });
 
 // Automatic repository sync on startup
 // This ensures repositories are cloned or pulled when GitHub Pages upload is enabled
@@ -1159,8 +1162,21 @@ if (isProduction && !suppressWarnings) {
 }
 
 // Middleware
+const aiAgentRateLimit = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res) => res.status(429).json({
+    jsonrpc: '2.0', id: null, error: { code: -32000, message: 'Too many requests' }
+  })
+});
+app.use('/api/mcp', createMcpGuard({ rateLimiter: aiAgentRateLimit }));
 app.use(bodyParser.json());
 app.use(bodyParser.urlencoded({ extended: true }));
+app.use('/api/mcp', (err, req, res, next) => {
+  res.status(err.status || 400).json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid request.' } });
+});
 
 // Apply stderr suppression for session middleware if needed
 if (isProduction && !suppressWarnings) {
@@ -8086,6 +8102,60 @@ app.post('/admin/api/ollama/chat', requireAuth, async (req, res) => {
     });
   }
 });
+
+app.get('/admin/api/ai-agent-access', requireAuth, (req, res) => {
+  const settings = aiAgentAccess.getSettings();
+  res.json({
+    success: true,
+    enabled: settings.enabled,
+    hasToken: settings.hasToken,
+    tokenCreatedAt: settings.tokenCreatedAt,
+    lastUsedAt: settings.lastUsedAt,
+    endpointPath: '/api/mcp',
+    domains: aiToolRegistry.domains().map(d => ({ ...d, enabled: settings.domains[d.id] }))
+  });
+});
+
+app.post('/admin/api/ai-agent-access', requireAuth, requireAdminCsrf, (req, res) => {
+  try {
+    const result = aiAgentAccess.update(req.body || {});
+    if (!result.success) return res.status(400).json(result);
+    const settings = aiAgentAccess.getSettings();
+    logger.info(logger.categories.OLLAMA, `AI agent access settings updated (enabled: ${settings.enabled}, domains: ${Object.keys(settings.domains).filter(k => settings.domains[k]).join(', ') || 'none'})`);
+    res.json({ success: true, enabled: settings.enabled, domains: settings.domains });
+  } catch (err) {
+    res.status(500).json({ success: false, error: 'Failed to save AI agent access settings.' });
+  }
+});
+
+app.post('/admin/api/ai-agent-access/token', requireAuth, requireAdminCsrf, (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    const result = aiAgentAccess.generateToken();
+    logger.info(logger.categories.OLLAMA, 'AI agent access token generated');
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(500).json({ success: false, error: 'Failed to generate AI agent access token.' });
+  }
+});
+
+app.delete('/admin/api/ai-agent-access/token', requireAuth, requireAdminCsrf, (req, res) => {
+  try {
+    aiAgentAccess.revokeToken();
+    logger.info(logger.categories.OLLAMA, 'AI agent access token revoked');
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ success: false, error: 'Failed to revoke AI agent access token.' });
+  }
+});
+
+app.use('/api/mcp', createMcpRouter({
+  registry: aiToolRegistry, redactor: aiRedactor, store: aiAgentAccess,
+  version: require('./package.json').version, checksAlreadyApplied: true,
+  beforeToolCall: () => { aiRedactor.addSecretsFrom(config); aiRedactor.addSecretsFrom(ollama.loadConfig()); },
+  audit: entry => logger.info(logger.categories.OLLAMA, `AI agent access (MCP): tool=${entry.tool} domain=${entry.domain || 'n/a'} status=${entry.status} duration=${entry.durationMs}ms`),
+  onDenied: (req, reason) => logSecurityEvent('Rejected AI agent (MCP) request', { ip: req.ip, socket: req.socket }, { path: req.originalUrl || req.path, reason })
+}));
 
 // Smart Mirror Dashboard API Endpoints
 // Get Smart Mirror configuration (public endpoint - no auth)

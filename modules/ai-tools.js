@@ -149,7 +149,7 @@ function createToolRegistry(deps) {
   // ---- cars ---------------------------------------------------------------
   define({
     name: 'get_cars', domain: 'cars', source: 'house data file (cars)',
-    description: 'Get vehicles with maintenance records, odometer readings and insurance. Includes computed summaries (counts, latest odometer, total maintenance cost when costs are numeric).',
+    description: 'Get vehicles with maintenance records, odometer readings and insurance. Includes computed summaries (counts, latest odometer, total maintenance cost when costs are numeric). With since/until, summary.inRange (per vehicle) and allVehiclesInRange give the maintenance count and total cost for that period; quote those instead of adding up records.',
     parameters: {
       type: 'object', additionalProperties: false,
       properties: {
@@ -182,12 +182,36 @@ function createToolRegistry(deps) {
           }
         };
         const filt = list => list.filter(r => inDateRange(r, args.since, args.until));
+        if (args.since || args.until) {
+          const inRange = filt(maintenance);
+          const rangeCosts = inRange.map(m => {
+            const cost = m.cost;
+            return (typeof cost === 'number' || (typeof cost === 'string' && cost.trim())) ? Number(cost) : NaN;
+          }).filter(Number.isFinite);
+          out.summary.inRange = {
+            since: args.since || null, until: args.until || null,
+            maintenanceCount: inRange.length,
+            totalMaintenanceCost: rangeCosts.length ? round2(rangeCosts.reduce((a, b) => a + b, 0)) : null,
+            recordsWithoutNumericCost: inRange.length - rangeCosts.length
+          };
+        }
         if (include.includes('maintenance')) out.maintenance = filt(maintenance);
         if (include.includes('odometer')) out.odometerReadings = filt(odometerReadings);
         if (include.includes('insurance')) out.insurance = insurance;
         return out;
       });
-      return { vehicles: paginate(shaped, args, 20) };
+      const result = { vehicles: paginate(shaped, args, 20) };
+      if (args.since || args.until) {
+        const summaries = shaped.map(v => v.summary.inRange);
+        const totals = summaries.map(s => s.totalMaintenanceCost).filter(cost => cost !== null);
+        result.allVehiclesInRange = {
+          since: args.since || null, until: args.until || null,
+          vehicleCount: shaped.length,
+          maintenanceCount: summaries.reduce((sum, s) => sum + s.maintenanceCount, 0),
+          totalMaintenanceCost: totals.length ? round2(totals.reduce((a, b) => a + b, 0)) : null
+        };
+      }
+      return result;
     }
   });
 

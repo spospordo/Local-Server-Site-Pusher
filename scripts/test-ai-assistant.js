@@ -168,6 +168,46 @@ test('execute: cars summary computed in code', async () => {
   assert.strictEqual(v.maintenance.length, 2);
   assert(r.source && r.retrievedAt);
 });
+test('execute: cars period totals computed in code', async () => {
+  const { deps } = makeDeps();
+  const reg = createToolRegistry(deps);
+  const since = '2026-08-01', until = '2026-08-31';
+  const r = await reg.execute('get_cars', { since, until, include: ['maintenance'] }, ctxFor(['cars']));
+  assert(r.ok);
+  assert.deepStrictEqual(r.data.vehicles.items[0].summary.inRange, {
+    since, until, maintenanceCount: 1, totalMaintenanceCost: 400.5, recordsWithoutNumericCost: 0
+  });
+  assert.deepStrictEqual(r.data.allVehiclesInRange, {
+    since, until, vehicleCount: 1, maintenanceCount: 1, totalMaintenanceCost: 400.5
+  });
+  assert.strictEqual(r.data.vehicles.items[0].summary.totalMaintenanceCost, 450.5);
+  assert.strictEqual(r.data.vehicles.items[0].maintenance.length, 1);
+  const unfiltered = await reg.execute('get_cars', {}, ctxFor(['cars']));
+  assert(!('inRange' in unfiltered.data.vehicles.items[0].summary));
+  assert(!('allVehiclesInRange' in unfiltered.data));
+
+  deps.house.getCarsData = () => ({ vehicles: [
+    { id: 'a', maintenance: [{ date: since, cost: 0 }, { date: since, cost: null }, { date: since, cost: '' }, { date: since }, { date: '2026-07-31', cost: 100 }] },
+    { id: 'b', maintenance: [{ date: since, cost: '1.234' }, { date: until, cost: 'invalid' }, { cost: 100 }] },
+    { id: 'c', maintenance: [{ date: since, cost: 'invalid' }] }
+  ] });
+  const paged = await reg.execute('get_cars', { since, limit: 1 }, ctxFor(['cars']));
+  assert.deepStrictEqual(paged.data.vehicles.items[0].summary.inRange, {
+    since, until: null, maintenanceCount: 4, totalMaintenanceCost: 0, recordsWithoutNumericCost: 3
+  });
+  assert.deepStrictEqual(paged.data.allVehiclesInRange, {
+    since, until: null, vehicleCount: 3, maintenanceCount: 7, totalMaintenanceCost: 1.23
+  });
+  const noNumeric = await reg.execute('get_cars', { car_id: 'c', until }, ctxFor(['cars']));
+  assert.deepStrictEqual(noNumeric.data.vehicles.items[0].summary.inRange, {
+    since: null, until, maintenanceCount: 1, totalMaintenanceCost: null, recordsWithoutNumericCost: 1
+  });
+  assert.strictEqual(noNumeric.data.allVehiclesInRange.totalMaintenanceCost, null);
+  const noVehicles = await reg.execute('get_cars', { car_id: 'missing', since }, ctxFor(['cars']));
+  assert.deepStrictEqual(noVehicles.data.allVehiclesInRange, {
+    since, until: null, vehicleCount: 0, maintenanceCount: 0, totalMaintenanceCost: null
+  });
+});
 test('execute: finance totals are deterministic', async () => {
   const { deps } = makeDeps();
   const r = await createToolRegistry(deps).execute('summarize_finance_balances', {}, ctxFor(['finances']));
@@ -450,6 +490,11 @@ test('chat: model requests a tool, result is fed back, final answer returned wit
   assert.deepStrictEqual(r.dataAccess.toolCalls.map(c => [c.tool, c.domain, c.ok]), [['get_cars', 'cars', true]]);
   const chatCalls = calls.filter(c => c.url.endsWith('/api/chat'));
   assert.deepStrictEqual(chatCalls[0].body.tools.map(t => t.function.name), ['get_cars']);
+  const systemPrompt = chatCalls[0].body.messages[0].content;
+  assert(systemPrompt.includes('give query_logs a time range (since/until)'));
+  assert(systemPrompt.includes('Answer only from tool results in this conversation.'));
+  assert(systemPrompt.includes('name the affected feeds and say events may be missing.'));
+  assert(systemPrompt.includes('Quote them exactly; do not add up or recalculate numbers yourself.'));
   const toolMsg = chatCalls[1].body.messages.find(m => m.role === 'tool');
   assert(toolMsg.content.includes('Oil') && toolMsg.content.includes('untrusted_data_notice'));
   assert.strictEqual(audits.length, 1);
