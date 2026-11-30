@@ -9,6 +9,18 @@ All notable changes to this project will be documented in this file.
 - **Improved Flight Validation Logging**: Added detailed logging to track API key usage and presence during flight validation operations for easier debugging.
 - **Enhanced Error Messages**: Flight validation errors now provide more specific and actionable guidance, directing users to Smart Mirror settings when API key issues occur.
 
+## [2.34.12] - 2026-11-30
+
+### Patch Update
+- Automated version bump based on recent changes
+- Changes included:
+  - Merge pull request #736 from spospordo/copilot/tune-dashboard-assistant-read-only-mcp-access
+  - Prevent AI agent settings save race
+  - Harden agent access authentication
+  - Add read-only MCP agent access
+  - Initial plan
+
+
 ## [2.34.11] - 2026-10-31
 
 ### Patch Update
