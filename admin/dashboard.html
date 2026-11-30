@@ -24390,6 +24390,12 @@
             document.getElementById('aiAgentRevokeToken').disabled = disabled;
         }
 
+        function aiAgentUpdateSettingsControls() {
+            const disabled = !aiAgentSettingsLoaded;
+            document.getElementById('aiAgentEnabled').disabled = disabled;
+            document.querySelectorAll('.aiAgent-domain-toggle').forEach(cb => { cb.disabled = disabled; });
+        }
+
         function aiAgentUpdateTokenStatus(hasToken, createdAt) {
             document.getElementById('aiAgentTokenStatus').textContent = hasToken
                 ? 'Token: set (created ' + (createdAt ? new Date(createdAt).toLocaleString() : 'unknown') + ')'
@@ -24410,6 +24416,7 @@
             if (!container || aiAgentTokenBusy) return;
             const sequence = ++aiAgentLoadSequence;
             aiAgentSettingsLoaded = false;
+            aiAgentUpdateSettingsControls();
             aiAgentUpdateTokenControls();
             aiAgentClearToken();
             try {
@@ -24428,6 +24435,7 @@
                         <span>${escapeHtml(d.label)}${d.sensitive ? ' 🔒' : ''}<br><small class="help-text">${escapeHtml(d.description)}</small></span>
                     </label>`).join('');
                 aiAgentSettingsLoaded = true;
+                aiAgentUpdateSettingsControls();
                 document.getElementById('aiAgentStatus').textContent = '';
             } catch (err) {
                 if (sequence !== aiAgentLoadSequence) return;
@@ -24435,6 +24443,7 @@
                 container.innerHTML = '<em>Could not load agent access settings: ' + escapeHtml(err.message) + '</em>';
                 document.getElementById('aiAgentStatus').textContent = 'Error: ' + err.message;
             } finally {
+                aiAgentUpdateSettingsControls();
                 if (sequence === aiAgentLoadSequence) aiAgentUpdateTokenControls();
             }
         }
@@ -24450,6 +24459,10 @@
 
         async function aiAgentSaveSettings(checkbox) {
             const status = document.getElementById('aiAgentStatus');
+            if (!aiAgentSettingsLoaded) {
+                checkbox.checked = !checkbox.checked;
+                return;
+            }
             const update = checkbox.id === 'aiAgentEnabled'
                 ? { enabled: checkbox.checked }
                 : { domains: { [checkbox.dataset.domain]: checkbox.checked } };
