@@ -6606,6 +6606,38 @@
                             </div>
                             <div class="collapsible-content collapsed">
 
+                                <div class="collapsible-section collapsible-nested-l2">
+                                    <div class="collapsible-header" onclick="toggleCollapsible(this)">
+                                        <span class="collapsible-title"><span class="collapsible-icon">▶</span> 🤖 AI Display</span>
+                                    </div>
+                                    <div class="collapsible-content collapsed">
+                                        <p>AI Display uses the Smart Widget layout and display mode. Publishing and display are independently controlled.</p>
+                                        <div class="form-row">
+                                            <div class="form-group">
+                                                <label for="smartWidgetAiDisplayPublishingEnabled">Allow AI publishing</label>
+                                                <select id="smartWidgetAiDisplayPublishingEnabled"><option value="false">No</option><option value="true">Yes</option></select>
+                                            </div>
+                                            <div class="form-group">
+                                                <label for="smartWidgetAiDisplayEnabled">Display AI content</label>
+                                                <select id="smartWidgetAiDisplayEnabled"><option value="false">No</option><option value="true">Yes</option></select>
+                                            </div>
+                                            <div class="form-group">
+                                                <label for="smartWidgetAiDisplayPriority">Priority</label>
+                                                <input type="number" id="smartWidgetAiDisplayPriority" min="1" max="10" value="5">
+                                            </div>
+                                            <div class="form-group">
+                                                <label for="smartWidgetAiDisplayCycleTime">Cycle Time (seconds)</label>
+                                                <input type="number" id="smartWidgetAiDisplayCycleTime" min="5" max="60" value="15">
+                                            </div>
+                                        </div>
+                                        <p>Save the Smart Mirror configuration to apply these settings.</p>
+                                        <button type="button" class="btn btn-secondary" onclick="loadAiDisplayItems()">Refresh items</button>
+                                        <button type="button" class="btn btn-secondary" onclick="deleteAiDisplayItem()">Remove all items</button>
+                                        <p id="aiDisplayStatus" role="status"></p>
+                                        <div id="aiDisplayItems"></div>
+                                    </div>
+                                </div>
+
                                 <!-- Extreme Weather (nested level 2, collapsed by default) -->
                                 <div class="collapsible-section collapsible-nested-l2">
                                     <div class="collapsible-header" onclick="toggleCollapsible(this)">
@@ -15599,6 +15631,12 @@
                     // Load Smart Widget config
                     const smartWidget = config.widgets?.smartWidget || {};
                     document.getElementById('smartWidgetEnabled').value = smartWidget.enabled === true ? 'true' : 'false';
+                    document.getElementById('smartWidgetAiDisplayPublishingEnabled').value = smartWidget.aiDisplayPublishingEnabled === true ? 'true' : 'false';
+                    const aiDisplayWidget = (smartWidget.subWidgets || []).find(sw => sw.type === 'aiDisplay') || {};
+                    document.getElementById('smartWidgetAiDisplayEnabled').value = aiDisplayWidget.enabled === true ? 'true' : 'false';
+                    document.getElementById('smartWidgetAiDisplayPriority').value = aiDisplayWidget.priority ?? 5;
+                    document.getElementById('smartWidgetAiDisplayCycleTime').value = aiDisplayWidget.cycleTime ?? 15;
+                    loadAiDisplayItems();
                     document.getElementById('smartWidgetSize').value = smartWidget.size || 'large';
                     const smartWidgetPortrait = portraitLayout.smartWidget || smartWidget.gridPosition || { x: 0, y: 2, width: 4, height: 2 };
                     document.getElementById('smartWidgetGridX').value = smartWidgetPortrait.x ?? 0;
@@ -16100,6 +16138,7 @@
                         },
                         smartWidget: {
                             enabled: document.getElementById('smartWidgetEnabled').value === 'true',
+                            aiDisplayPublishingEnabled: document.getElementById('smartWidgetAiDisplayPublishingEnabled').value === 'true',
                             size: document.getElementById('smartWidgetSize').value,
                             area: 'middle-center',
                             displayMode: document.getElementById('smartWidgetDisplayMode').value,
@@ -16107,6 +16146,12 @@
                             simultaneousMax: parseInt(document.getElementById('smartWidgetSimultaneousMax').value),
                             adaptiveStackThreshold: document.getElementById('smartWidgetAdaptiveThreshold').value,
                             subWidgets: [
+                                {
+                                    type: 'aiDisplay',
+                                    enabled: document.getElementById('smartWidgetAiDisplayEnabled').value === 'true',
+                                    priority: parseInt(document.getElementById('smartWidgetAiDisplayPriority').value),
+                                    cycleTime: parseInt(document.getElementById('smartWidgetAiDisplayCycleTime').value)
+                                },
                                 {
                                     type: 'rainForecast',
                                     enabled: document.getElementById('smartWidgetRainEnabled').value === 'true',
@@ -16251,10 +16296,12 @@
                     }
                 };
                 
+                const csrfToken = await aiAgentGetCsrfToken();
                 const response = await fetch('/admin/api/smart-mirror/config', {
                     method: 'POST',
                     headers: {
-                        'Content-Type': 'application/json'
+                        'Content-Type': 'application/json',
+                        'X-Admin-CSRF-Token': csrfToken
                     },
                     body: JSON.stringify(config)
                 });
@@ -18141,6 +18188,7 @@
             { id: 'smartWidgetMediaEnabled',    icon: '🎵', name: 'HA Media' },
             { id: 'smartWidgetDriveTimeEnabled', icon: '🚗', name: 'Drive-Time' },
             { id: 'smartWidgetSpacexEnabled',   icon: '🚀', name: 'SpaceX Launch' },
+            { id: 'smartWidgetAiDisplayEnabled', icon: '🤖', name: 'AI Display' },
             { id: 'smartWidgetQrCodesEnabled',  icon: '📶', name: 'QR Codes' }
         ];
         
@@ -24457,6 +24505,68 @@
             return result.csrfToken;
         }
 
+        async function loadAiDisplayItems() {
+            const list = document.getElementById('aiDisplayItems');
+            const status = document.getElementById('aiDisplayStatus');
+            try {
+                const response = await fetch('/admin/api/ai-display', { cache: 'no-store' });
+                const data = await response.json();
+                if (!response.ok || !data.success || !Array.isArray(data.items)) throw new Error(data.error || 'Failed to load items');
+                list.replaceChildren();
+                status.textContent = data.items.length ? '' : 'No AI Display items.';
+                data.items.forEach(item => {
+                    const card = document.createElement('div');
+                    card.style.cssText = 'border:1px solid #888;padding:10px;margin:10px 0';
+                    const title = document.createElement('strong');
+                    title.textContent = item.title || 'AI Display';
+                    card.appendChild(title);
+                    const expiry = document.createElement('p');
+                    expiry.textContent = item.expiresAt ? 'Expires: ' + item.expiresAt : 'No expiry';
+                    card.appendChild(expiry);
+                    const frame = document.createElement('iframe');
+                    frame.setAttribute('sandbox', '');
+                    frame.title = item.title || 'AI Display preview';
+                    frame.style.cssText = 'display:block;width:100%;height:180px;border:1px solid #888;background:#222';
+                    const template = document.createElement('template');
+                    if (item.type === 'html') {
+                        template.innerHTML = typeof item.content === 'string' ? item.content : '';
+                    } else if (item.type === 'image') {
+                        const image = document.createElement('img');
+                        if (/^data:image\/(?:png|jpeg|webp);base64,[a-z0-9+/=]+$/i.test(item.content || '')) image.setAttribute('src', item.content);
+                        image.style.cssText = 'max-width:100%;max-height:100%;object-fit:contain';
+                        template.content.appendChild(image);
+                    }
+                    frame.srcdoc = '<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'"><style>html,body{margin:0;color:white;font-family:sans-serif}img{max-width:100%}</style></head><body>' + template.innerHTML + '</body></html>';
+                    card.appendChild(frame);
+                    const remove = document.createElement('button');
+                    remove.type = 'button';
+                    remove.className = 'btn btn-secondary';
+                    remove.textContent = 'Remove';
+                    remove.addEventListener('click', () => deleteAiDisplayItem(item.id));
+                    card.appendChild(remove);
+                    list.appendChild(card);
+                });
+            } catch (error) {
+                list.replaceChildren();
+                status.textContent = 'Error: ' + error.message;
+            }
+        }
+
+        async function deleteAiDisplayItem(id) {
+            if (!confirm(id === undefined ? 'Remove all AI Display items?' : 'Remove this AI Display item?')) return;
+            const status = document.getElementById('aiDisplayStatus');
+            try {
+                const token = await aiAgentGetCsrfToken();
+                const url = '/admin/api/ai-display' + (id === undefined ? '' : '/' + encodeURIComponent(id));
+                const response = await fetch(url, { method: 'DELETE', headers: { 'X-Admin-CSRF-Token': token } });
+                const data = await response.json();
+                if (!response.ok || !data.success) throw new Error(data.error || 'Failed to remove items');
+                await loadAiDisplayItems();
+            } catch (error) {
+                status.textContent = 'Error: ' + error.message;
+            }
+        }
+
         async function aiAgentSaveSettings(checkbox) {
             const status = document.getElementById('aiAgentStatus');
             if (!aiAgentSettingsLoaded) {
@@ -24568,10 +24678,12 @@
             sendBtn.textContent = '⏳ Processing...';
             
             try {
+                const csrfToken = await aiAgentGetCsrfToken();
                 const response = await fetch('/admin/api/ollama/chat', {
                     method: 'POST',
                     headers: {
-                        'Content-Type': 'application/json'
+                        'Content-Type': 'application/json',
+                        'X-Admin-CSRF-Token': csrfToken
                     },
                     body: JSON.stringify({
                         prompt: prompt,
@@ -24608,12 +24720,12 @@
                     const access = result.dataAccess;
                     let note = 'Response received';
                     if (access && access.toolCalls && access.toolCalls.length) {
-                        note += ' (data tools used: ' + access.toolCalls.map(c => c.tool + (c.ok ? '' : ' [' + c.error + ']')).join(', ') + ')';
+                        note += ' (data tools used: ' + access.toolCalls.map(c => c.tool + (c.ok ? '' : ' [' + (c.message || c.error || 'failed') + ']')).join(', ') + ')';
                     }
                     if (access && access.warnings && access.warnings.length) {
                         note += ' - ' + access.warnings.join(' ');
                     }
-                    showOllamaAlert(note, access && access.warnings && access.warnings.length ? 'error' : 'success');
+                    showOllamaAlert(note, access && ((access.warnings && access.warnings.length) || (access.toolCalls && access.toolCalls.some(c => !c.ok))) ? 'error' : 'success');
                 } else {
                     showOllamaAlert('Error: ' + (result.error || 'Unknown error') + (result.details && result.details.suggestion ? ' ' + result.details.suggestion : ''), 'error');
                 }
