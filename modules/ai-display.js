@@ -114,7 +114,7 @@ function createAiDisplay({ directory, getConfig, now = Date.now, imageProcessor 
     revision++;
     return { id, sizeBytes: item.sizeBytes };
   }
-  async function publish(args) {
+  async function publish(args, { source = 'assistant' } = {}) {
     sync();
     if (!enabled()) throw new Error('AI Display publishing is disabled');
     prepareStorage();
@@ -168,9 +168,14 @@ function createAiDisplay({ directory, getConfig, now = Date.now, imageProcessor 
     }
     const old = items.get(id);
     try { if (old) removeFile(old.filename); } catch (err) { removeFile(filename); throw err; }
-    const expiresAtMs = now() + ttl * 1000;
+    const timestamp = now();
+    const expiresAtMs = timestamp + ttl * 1000;
     items.set(id, { id, title: redact(args.title.trim()), type: args.type, content, filename,
       sizeBytes: image ? image.length : Buffer.byteLength(content),
+      source: old?.source || (source === 'agent' ? 'agent' : 'assistant'),
+      createdAt: old?.createdAt || new Date(timestamp).toISOString(),
+      updatedAt: new Date(timestamp).toISOString(),
+      updatedBy: source === 'agent' ? 'agent' : 'assistant',
       expiresAt: new Date(expiresAtMs).toISOString(), expiresAtMs });
     revision++;
     return { id, expiresAt: new Date(expiresAtMs).toISOString() };

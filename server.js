@@ -1179,6 +1179,7 @@ const aiAgentRateLimit = rateLimit({
   })
 });
 app.use('/api/mcp', createMcpGuard({ rateLimiter: aiAgentRateLimit }));
+app.use('/api/mcp', bodyParser.json({ limit: '1mb' }));
 app.use('/admin/api/ollama/chat', bodyParser.json({ limit: '1mb' }));
 app.use(bodyParser.json());
 app.use(bodyParser.urlencoded({ extended: true }));
@@ -8048,7 +8049,7 @@ app.get('/admin/api/ollama/data-access', requireAuth, (req, res) => {
     res.json({
       success: true,
       enabled: dataAccess.enabled,
-      domains: aiToolRegistry.domains().map(d => ({ ...d, enabled: dataAccess.domains[d.id] })),
+      domains: aiToolRegistry.domains().filter(d => d.id !== 'ai_display').map(d => ({ ...d, enabled: dataAccess.domains[d.id] })),
       logSources: aiLogService.listSources().sources.map(s => ({ source: s.source, available: s.available, entryCount: s.entryCount }))
     });
   } catch (err) {
@@ -8066,7 +8067,7 @@ app.post('/admin/api/ollama/data-access', requireAuth, (req, res) => {
       return res.status(400).json({ success: false, error: 'domains must be an object of domain id to boolean' });
     }
     for (const [id, value] of Object.entries(domains || {})) {
-      if (!AI_DOMAINS[id]) return res.status(400).json({ success: false, error: `Unknown data domain: ${id}` });
+      if (!Object.hasOwn(AI_DOMAINS, id) || id === 'ai_display') return res.status(400).json({ success: false, error: `Unknown data domain: ${id}` });
       if (typeof value !== 'boolean') return res.status(400).json({ success: false, error: `Domain ${id} must be a boolean` });
     }
     const existing = ollama.loadConfig();
@@ -8197,7 +8198,7 @@ app.use('/api/mcp', createMcpRouter({
   registry: aiToolRegistry, redactor: aiRedactor, store: aiAgentAccess,
   version: require('./package.json').version, checksAlreadyApplied: true,
   beforeToolCall: () => { aiRedactor.addSecretsFrom(config); aiRedactor.addSecretsFrom(ollama.loadConfig()); },
-  audit: entry => logger.info(logger.categories.OLLAMA, `AI agent access (MCP): tool=${entry.tool} domain=${entry.domain || 'n/a'} status=${entry.status} duration=${entry.durationMs}ms`),
+  audit: entry => logger.info(logger.categories.OLLAMA, `AI agent access (MCP): tool=${entry.tool} domain=${entry.domain || 'n/a'}${entry.source ? ' source=' + entry.source + ' action=' + entry.action : ''} status=${entry.status} duration=${entry.durationMs}ms`),
   onDenied: (req, reason) => logSecurityEvent('Rejected AI agent (MCP) request', { ip: req.ip, socket: req.socket }, { path: req.originalUrl || req.path, reason })
 }));
 

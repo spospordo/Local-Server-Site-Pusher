@@ -135,11 +135,20 @@ process's own output is collected; no Docker socket or host log access is used o
 
 ## AI agent access (MCP)
 
-AI agents can use the same read-only tools over MCP. Agent access is off by default and has its own master switch and
-domain settings, separate from the dashboard assistant. In **AI Agent Access (MCP, read-only)**, enable access, select
-the domains agents may read, and generate a token. The token is shown only once and stored only as a hash; regenerating
+AI agents can use the same read-only data tools over MCP. Agent access is off by default and has its own master switch and
+domain settings, separate from the dashboard assistant. In **AI Agent Access (MCP)**, enable access, select
+the domains agents may access, and generate a token. The token is shown only once and stored only as a hash; regenerating
 or revoking it invalidates the old token.
 The dashboard's agent settings and token changes require the admin session and an admin CSRF token.
+
+The separate **AI Display (mirror tiles)** agent domain is also off by default. When enabled alongside the Smart
+Mirror AI Display publishing controls described above, `publish_ai_display` can read the profile or publish, update
+and remove tiles. Publish and update take `title`, `type`, `content` and optional `ttlSeconds` (60–86400); update
+and remove take an item `id`. The server chooses the target and applies the same validation, sanitization, expiry,
+item cap and global write limit as the assistant. Agents are instructed to write only on direct user request and use
+confirmation if supported; this guidance is not enforced by the server. The domain grants tile writes to anyone
+holding the shared token, not to an individually identified agent. The AI Display panel shows source and timestamps,
+and agent write attempts are audited without the token or content.
 
 Connections must come directly from the local network: reverse proxies, browsers and outside addresses are refused.
 Use `http://<server-lan-ip>:3000/api/mcp` with the server's local address. For Hermes:
@@ -158,7 +167,7 @@ went through a proxy, or it came from outside the local network. If a tool is mi
 
 Add a data tool in `modules/ai-tools.js` with `define({ name, domain, description, parameters, handler })`. Data handlers
 must be read-only and return plain data; validation, domain checks, timeouts, redaction and size limits are applied by the
-registry. The separately authorized AI Display tool is not exposed through the read-only MCP interface.
+registry. `publish_ai_display` is the sole MCP write tool and has its own opt-in domain.
 
 ## Tests
 

@@ -10,6 +10,7 @@ const { DOMAINS, createToolRegistry } = require('../modules/ai-tools');
 const { createRedactor } = require('../modules/ai-redact');
 const { createAgentAccessStore } = require('../modules/ai-agent-access');
 const { createMcpGuard, createMcpRouter, isLocalNetworkAddress } = require('../modules/ai-mcp');
+const { createAiDisplay } = require('../modules/ai-display');
 
 let passed = 0;
 let failed = 0;
@@ -157,6 +158,83 @@ test('store normalizes unknown keys and corrupt data fail closed', () => {
   assert(Object.values(settings.domains).every(value => value === false));
 });
 
+test('AI Display MCP access is opt-in, validated, audited and preserves provenance', async () => {
+  const dir = directory();
+  let now = Date.parse('2026-09-01T12:00:00Z');
+  const display = createAiDisplay({
+    directory: path.join(dir, 'images'), now: () => now,
+    getConfig: () => ({ widgets: { smartWidget: { enabled: true, aiDisplayPublishingEnabled: true,
+      subWidgets: [{ type: 'aiDisplay', enabled: true }] } } })
+  });
+  try {
+    const store = createAgentAccessStore({ configDir: dir });
+    const displayRegistry = createToolRegistry({ redactor, aiDisplay: display, now: () => now });
+    const audits = [];
+    const server = await start(store, { registry: displayRegistry, audit: entry => audits.push(entry) });
+    const { token } = store.generateToken();
+    const call = (method, params, options = {}) => request(server, { body: rpc(method, params), token, ...options });
+    const args = { action: 'publish', title: 'Tile', type: 'html', content: '<p>Hello</p>', ttlSeconds: 60 };
+    const tool = async input => {
+      const response = await call('tools/call', { name: 'publish_ai_display', arguments: input });
+      return JSON.parse(response.json.result.content[0].text).result;
+    };
+    assert.strictEqual((await call('tools/call', { name: 'publish_ai_display', arguments: args })).status, 403);
+    store.update({ enabled: true, domains: { cars: true } });
+    assert.strictEqual((await call('tools/call', { name: 'publish_ai_display', arguments: args }, { token: 'wrong' })).status, 401);
+    assert.strictEqual((await call('tools/call', { name: 'publish_ai_display', arguments: args }, { headers: { Origin: 'https://example.com' } })).status, 403);
+    assert(!(await call('tools/list', {})).json.result.tools.some(t => t.name === 'publish_ai_display'));
+    assert.strictEqual((await tool(args)).kind, 'domain_disabled');
+    assert.strictEqual(display.list().length, 0);
+    store.update({ domains: { ai_display: true } });
+    assert.strictEqual(createAgentAccessStore({ configDir: dir }).getSettings().domains.ai_display, true);
+    const tools = (await call('tools/list', {})).json.result.tools;
+    assert(tools.some(t => t.name === 'publish_ai_display'));
+    for (const t of tools) assert.strictEqual(t.annotations.readOnlyHint, t.name !== 'publish_ai_display');
+    assert(!displayRegistry.assistantDefinitions(['ai_display']).some(t => t.function.name === 'publish_ai_display'));
+    assert.strictEqual((await displayRegistry.executeAssistant('publish_ai_display', args,
+      { authenticated: true, enabledDomains: ['ai_display'] })).kind, 'unknown_tool');
+    assert.strictEqual((await tool({ action: 'profile' })).data.enabled, true);
+    for (const invalid of [
+      {}, { action: 'profile', id: 'a'.repeat(32) }, { action: 'remove' },
+      { action: 'remove', id: 'a'.repeat(32), title: 'extra' }, { ...args, id: 'a'.repeat(32) },
+      { ...args, title: null }, { ...args, content: '' }, { ...args, ttlSeconds: 86401 },
+      { ...args, ttlSeconds: 59 }, { ...args, ttlSeconds: null }, { ...args, targetId: 'aiDisplay' },
+      { ...args, action: 'update' }
+    ]) assert.strictEqual((await tool(invalid)).kind, 'invalid_arguments', JSON.stringify(invalid));
+    assert.strictEqual((await tool({ ...args, content: '<script>alert(1)</script>' })).ok, false);
+    assert.strictEqual((await tool({ ...args, type: 'image', content: 'https://example.com/image.png' })).ok, false);
+    const version = display.version();
+    const created = await tool(args);
+    assert(created.ok);
+    assert.notStrictEqual(display.version(), version);
+    let item = display.list().find(i => i.id === created.data.id);
+    assert.strictEqual(item.source, 'agent');
+    assert.strictEqual(item.createdAt, new Date(now).toISOString());
+    assert.strictEqual(item.expiresAt, new Date(now + 60000).toISOString());
+    now += 1000;
+    assert((await tool({ ...args, action: 'update', id: item.id, title: 'Updated' })).ok);
+    item = display.list().find(i => i.id === item.id);
+    assert.strictEqual(item.createdAt, new Date(now - 1000).toISOString());
+    assert.strictEqual(item.updatedAt, new Date(now).toISOString());
+    assert.strictEqual(item.updatedBy, 'agent');
+    await display.publish({ ...args, action: 'update', id: item.id, targetId: 'aiDisplay' });
+    item = display.list().find(i => i.id === item.id);
+    assert.strictEqual(item.source, 'agent');
+    assert.strictEqual(item.updatedBy, 'assistant');
+    assert((await tool({ action: 'remove', id: item.id })).ok);
+    const expired = await tool(args);
+    now += 60000;
+    assert(!display.list().some(i => i.id === expired.data.id));
+    store.update({ domains: { ai_display: false } });
+    assert.strictEqual((await tool(args)).kind, 'domain_disabled');
+    assert(audits.some(a => a.action === 'publish' && a.status === 'ok' && a.source === 'agent'));
+    assert(audits.some(a => a.action === 'update' && a.status === 'ok'));
+    assert(audits.some(a => a.action === 'remove' && a.status === 'ok'));
+    assert(audits.every(a => a.tool === 'publish_ai_display' && a.domain === 'ai_display' && Number.isInteger(a.durationMs)));
+    assert(!JSON.stringify(audits).includes(token));
+  } finally { display.close(); }
+});
+
 test('store write failures propagate and do not change active settings', () => {
   const dir = directory();
   const store = createAgentAccessStore({ configDir: path.join(dir, 'missing') });
@@ -282,6 +360,20 @@ test('unexpected tool exceptions return a generic JSON-RPC error', async () => {
   assert.strictEqual(res.status, 200);
   assert.deepStrictEqual(res.json, { jsonrpc: '2.0', id: 42, error: { code: -32603, message: 'Internal error' } });
   assert(!res.text.includes(SECRET));
+});
+
+test('display write preparation failures are audited without arguments', async () => {
+  const store = makeStore();
+  store.update({ enabled: true, domains: { ai_display: true } });
+  const { token } = store.generateToken();
+  const audits = [];
+  const server = await start(store, { beforeToolCall: () => { throw new Error(SECRET); }, audit: entry => audits.push(entry) });
+  const response = await request(server, { token, body: rpc('tools/call', { name: 'publish_ai_display', arguments: { action: 'publish', content: SECRET } }) });
+  assert.strictEqual(response.json.error.code, -32603);
+  assert.deepStrictEqual({ ...audits[0], durationMs: 0 }, {
+    tool: 'publish_ai_display', domain: 'ai_display', status: 'internal_error', durationMs: 0, source: 'agent', action: 'publish'
+  });
+  assert(!JSON.stringify(audits).includes(SECRET));
 });
 
 test('bearer parsing accepts case and whitespace and handles long malformed headers linearly', async () => {

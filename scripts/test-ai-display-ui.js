@@ -197,10 +197,13 @@ async function main() {
         calls.push({ url, opts });
         return { ok: true, json: async () => opts.method === 'DELETE'
             ? { success: true }
-            : { success: true, items: [{ id: 'a/b', title: '<b>title</b>', type: 'html', content: '<p>safe</p>' }] } };
+            : { success: true, items: [{ id: 'a/b', title: '<b>title</b>', type: 'html', content: '<p>safe</p>',
+                source: 'agent', createdAt: '2026-09-01T12:00:00.000Z', updatedAt: '2026-09-01T12:00:00.000Z', updatedBy: 'agent' }] } };
     };
     await a.loadAiDisplayItems();
     assert.strictEqual(a.document.querySelector('strong').textContent, '<b>title</b>');
+    assert(a.document.getElementById('aiDisplayItems').textContent.includes('Source: agent (shared token)'));
+    assert(a.document.getElementById('aiDisplayItems').textContent.includes('Created: 2026-09-01T12:00:00.000Z'));
     assert.strictEqual(a.document.querySelector('iframe').getAttribute('sandbox'), '');
     assert(a.document.querySelector('iframe').srcdoc.includes("default-src 'none'"));
     await a.deleteAiDisplayItem('a/b');
