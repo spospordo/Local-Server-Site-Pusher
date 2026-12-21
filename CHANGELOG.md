@@ -9,6 +9,17 @@ All notable changes to this project will be documented in this file.
 - **Improved Flight Validation Logging**: Added detailed logging to track API key usage and presence during flight validation operations for easier debugging.
 - **Enhanced Error Messages**: Flight validation errors now provide more specific and actionable guidance, directing users to Smart Mirror settings when API key issues occur.
 
+## [2.34.14] - 2026-12-21
+
+### Patch Update
+- Automated version bump based on recent changes
+- Changes included:
+  - Merge pull request #739 from spospordo/copilot/add-agent-gated-ai-display
+  - Fix MCP display redaction and write completion
+  - Add opt-in MCP AI Display publishing
+  - Initial plan
+
+
 ## [2.34.13] - 2026-11-30
 
 ### Patch Update
