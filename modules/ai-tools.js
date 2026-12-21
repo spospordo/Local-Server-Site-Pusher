@@ -573,10 +573,13 @@ function createToolRegistry(deps) {
     const timeoutMs = tool.timeoutMs || limits.toolTimeoutMs;
     let timer;
     try {
-      const data = await Promise.race([
-        Promise.resolve().then(() => tool.handler(validation.value, ctx)),
+      const operation = Promise.resolve().then(() => tool.handler(validation.value, ctx));
+      // A timed-out write could still commit, so wait for its definitive result.
+      const isDisplayWrite = name === 'publish_ai_display' && ['publish', 'update'].includes(validation.value.action);
+      const data = await (isDisplayWrite ? operation : Promise.race([
+        operation,
         new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error(`Tool timed out after ${timeoutMs}ms`), { kind: 'timeout' })), timeoutMs); })
-      ]);
+      ]));
       const redactedPaths = [];
       let clean = redactor.sanitize(data, redactedPaths);
       const fitted = fitToSize({ data: clean }, limits.maxResultChars);

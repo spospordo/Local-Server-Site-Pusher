@@ -8197,7 +8197,7 @@ app.delete('/admin/api/ai-agent-access/token', requireAuth, requireAdminCsrf, (r
 app.use('/api/mcp', createMcpRouter({
   registry: aiToolRegistry, redactor: aiRedactor, store: aiAgentAccess,
   version: require('./package.json').version, checksAlreadyApplied: true,
-  beforeToolCall: () => { aiRedactor.addSecretsFrom(config); aiRedactor.addSecretsFrom(ollama.loadConfig()); },
+  beforeToolCall: () => { aiRedactor.addSecretsFrom(config); aiRedactor.addSecretsFrom(ollama.loadConfig()); aiRedactor.addSecretsFrom(smartMirror.loadConfig()); },
   audit: entry => logger.info(logger.categories.OLLAMA, `AI agent access (MCP): tool=${entry.tool} domain=${entry.domain || 'n/a'}${entry.source ? ' source=' + entry.source + ' action=' + entry.action : ''} status=${entry.status} duration=${entry.durationMs}ms`),
   onDenied: (req, reason) => logSecurityEvent('Rejected AI agent (MCP) request', { ip: req.ip, socket: req.socket }, { path: req.originalUrl || req.path, reason })
 }));

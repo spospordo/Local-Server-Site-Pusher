@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
+const vm = require('vm');
 const express = require('express');
 const bodyParser = require('body-parser');
 const { DOMAINS, createToolRegistry } = require('../modules/ai-tools');
@@ -232,6 +233,84 @@ test('AI Display MCP access is opt-in, validated, audited and preserves provenan
     assert(audits.some(a => a.action === 'remove' && a.status === 'ok'));
     assert(audits.every(a => a.tool === 'publish_ai_display' && a.domain === 'ai_display' && Number.isInteger(a.durationMs)));
     assert(!JSON.stringify(audits).includes(token));
+  } finally { display.close(); }
+});
+
+test('MCP preparation registers Smart Mirror credentials before publishing', async () => {
+  const serverSource = fs.readFileSync(path.join(__dirname, '../server.js'), 'utf8');
+  const hook = serverSource.match(/beforeToolCall:\s*(\(\)\s*=>\s*\{[^}]*\})/);
+  assert(hook, 'MCP preparation hook not found');
+  const freshRedactor = createRedactor();
+  const mirrorSecret = 'mirror-weather-private-value';
+  const mirrorConfig = { weather: { apiKey: mirrorSecret } };
+  const beforeToolCall = vm.runInNewContext(`(${hook[1]})`, {
+    aiRedactor: freshRedactor, config: {}, ollama: { loadConfig: () => ({}) },
+    smartMirror: { loadConfig: () => mirrorConfig }
+  });
+  const dir = directory();
+  const display = createAiDisplay({
+    directory: path.join(dir, 'images'),
+    redact: text => freshRedactor.redactString(text),
+    getConfig: () => ({ widgets: { smartWidget: { enabled: true, aiDisplayPublishingEnabled: true,
+      subWidgets: [{ type: 'aiDisplay', enabled: true }] } } })
+  });
+  try {
+    const store = createAgentAccessStore({ configDir: dir });
+    store.update({ enabled: true, domains: { ai_display: true } });
+    const { token } = store.generateToken();
+    const displayRegistry = createToolRegistry({ redactor: freshRedactor, aiDisplay: display, now: Date.now });
+    const server = await start(store, { registry: displayRegistry, redactor: freshRedactor, beforeToolCall });
+    const response = await request(server, { token, body: rpc('tools/call', {
+      name: 'publish_ai_display', arguments: { action: 'publish', title: mirrorSecret, type: 'html', content: `<p>${mirrorSecret}</p>` }
+    }) });
+    assert.strictEqual(JSON.parse(response.json.result.content[0].text).result.ok, true);
+    const item = display.list()[0];
+    assert(!item.title.includes(mirrorSecret));
+    assert(!item.content.includes(mirrorSecret));
+  } finally { display.close(); }
+});
+
+test('MCP display image writes return their definitive outcome after the tool timeout', async () => {
+  const dir = directory();
+  let release;
+  const display = createAiDisplay({
+    directory: path.join(dir, 'images'),
+    getConfig: () => ({ widgets: { smartWidget: { enabled: true, aiDisplayPublishingEnabled: true,
+      subWidgets: [{ type: 'aiDisplay', enabled: true }] } } }),
+    imageProcessor: () => ({
+      metadata: () => new Promise(resolve => { release = () => resolve({ format: 'png', width: 1, height: 1 }); }),
+      png() { return this; },
+      toBuffer: async () => Buffer.from('processed image')
+    })
+  });
+  try {
+    const store = createAgentAccessStore({ configDir: dir });
+    store.update({ enabled: true, domains: { ai_display: true } });
+    const { token } = store.generateToken();
+    const displayRegistry = createToolRegistry({ redactor, aiDisplay: display, now: Date.now, limits: { toolTimeoutMs: 10 } });
+    const audits = [];
+    const server = await start(store, { registry: displayRegistry, audit: entry => audits.push(entry) });
+    let id;
+    for (const action of ['publish', 'update']) {
+      release = undefined;
+      let completed = false;
+      const responsePromise = request(server, { token, body: rpc('tools/call', {
+        name: 'publish_ai_display', arguments: {
+          action, ...(id ? { id } : {}), title: action, type: 'image', content: 'data:image/png;base64,YQ=='
+        }
+      }) }).then(response => { completed = true; return response; });
+      while (!release) await new Promise(resolve => setTimeout(resolve, 1));
+      await new Promise(resolve => setTimeout(resolve, 40));
+      assert.strictEqual(completed, false);
+      release();
+      const response = await responsePromise;
+      const outcome = JSON.parse(response.json.result.content[0].text).result;
+      assert.strictEqual(outcome.ok, true);
+      id = outcome.data.id;
+      assert.strictEqual(display.list().find(item => item.id === id).title, action);
+      assert.strictEqual(audits[audits.length - 1].status, 'ok');
+    }
+    assert.strictEqual(display.list().length, 1);
   } finally { display.close(); }
 });
 
