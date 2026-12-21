@@ -46,7 +46,8 @@ async function main() {
     const result = await display.publish({ ...input, title: 'a-test-secret-value', content: '<p>a-test-secret-value</p>' });
     const item = display.list().find(i => i.id === result.id);
     assert(!JSON.stringify(item).includes('a-test-secret-value'));
-    assert.deepStrictEqual(Object.keys(item).sort(), ['content', 'expiresAt', 'id', 'title', 'type']);
+    assert.deepStrictEqual(Object.keys(item).sort(), ['content', 'createdAt', 'expiresAt', 'id', 'source', 'title', 'type', 'updatedAt', 'updatedBy']);
+    assert.strictEqual(item.source, 'assistant');
   });
   await test('validated images stored only as generated PNG and deleted on update', async () => {
     const png = await sharp({ create: { width: 2, height: 2, channels: 3, background: '#ff0000' } }).withMetadata().png().toBuffer();
@@ -355,6 +356,31 @@ async function main() {
       assert.strictEqual((await request('DELETE', '/admin/api/ai-display/' + id)).status, 403);
       assert.strictEqual((await request('DELETE', '/admin/api/ai-display/' + id, undefined, token)).body.success, true);
       assert.deepStrictEqual((await request('GET', '/admin/api/ai-display')).body.items, []);
+      assert.strictEqual((await request('POST', '/admin/api/ai-agent-access', { enabled: true }, token)).status, 200);
+      const agentToken = (await request('POST', '/admin/api/ai-agent-access/token', {}, token)).body.token;
+      const mcp = async (method, params) => {
+        const response = await fetch(base + '/api/mcp', { method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: 'Bearer' + ' ' + agentToken },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+        return { status: response.status, body: await response.json() };
+      };
+      const publishArgs = { action: 'publish', title: 'Agent tile', type: 'html', content: '<p>Agent</p>', ttlSeconds: 60 };
+      const call = args => mcp('tools/call', { name: 'publish_ai_display', arguments: args });
+      assert.strictEqual(JSON.parse((await call(publishArgs)).body.result.content[0].text).result.kind, 'domain_disabled');
+      assert.strictEqual((await request('POST', '/admin/api/ai-agent-access', { domains: { ai_display: true } }, token)).status, 200);
+      const agentVersion = (await request('GET', '/api/smart-mirror/ai-display/version')).body.version;
+      const agentResult = JSON.parse((await call(publishArgs)).body.result.content[0].text).result;
+      assert(agentResult.ok);
+      const agentItem = (await request('GET', '/admin/api/ai-display')).body.items[0];
+      assert.strictEqual(agentItem.id, agentResult.data.id);
+      assert.strictEqual(agentItem.source, 'agent');
+      assert(agentItem.createdAt);
+      assert.strictEqual(Date.parse(agentItem.expiresAt) - Date.parse(agentItem.createdAt), 60000);
+      assert.notStrictEqual((await request('GET', '/api/smart-mirror/ai-display/version')).body.version, agentVersion);
+      const large = await call({ ...publishArgs, type: 'image', content: 'data:image/png;base64,' + 'A'.repeat(120000) });
+      assert.strictEqual(large.status, 200);
+      assert.strictEqual(large.body.result.isError, true);
+      assert.strictEqual((await request('DELETE', '/admin/api/ai-display/' + agentItem.id, undefined, token)).body.success, true);
       assert.strictEqual((await request('POST', '/admin/api/ollama/chat', { prompt: 'Please publish this' }, token)).body.success, true);
       sm.widgets.smartWidget.aiDisplayPublishingEnabled = false;
       assert.strictEqual((await request('POST', '/admin/api/smart-mirror/config', sm, token)).status, 200);

@@ -21,7 +21,7 @@ function normalizeDataAccess(raw) {
 
 function enabledDomainsOf(dataAccess) {
   const da = normalizeDataAccess(dataAccess);
-  return da.enabled ? Object.keys(da.domains).filter(id => da.domains[id]) : [];
+  return da.enabled ? Object.keys(da.domains).filter(id => id !== 'ai_display' && da.domains[id]) : [];
 }
 
 function baseUrlOf(config) {

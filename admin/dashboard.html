@@ -3352,8 +3352,8 @@
                 <div class="section-divider"></div>
 
                 <div class="finance-subsection">
-                    <h3>🤖 AI Agent Access (MCP, read-only)</h3>
-                    <p class="help-text">Lets AI agents on your local network (for example Hermes) use the same read-only tools over MCP with a token. Separate from the assistant above: its switch and domains don't apply here, and these don't apply there. Requests through a reverse proxy, from a browser or from outside your network are refused. See AI_ASSISTANT.md.</p>
+                    <h3>🤖 AI Agent Access (MCP)</h3>
+                    <p class="help-text">Lets AI agents on your local network use enabled tools over MCP with a token. AI Display tile writes require the separate, off-by-default AI Display domain. The assistant above has separate switches and domains. Requests through a reverse proxy, from a browser or from outside your network are refused. See AI_ASSISTANT.md.</p>
                     <div class="form-group">
                         <label style="display:flex; align-items:center; gap:0.5rem;">
                             <input type="checkbox" id="aiAgentEnabled" onchange="aiAgentSaveSettings(this)">
@@ -3370,7 +3370,7 @@
                         <button type="button" class="btn" onclick="aiAgentCopyToken()">Copy</button>
                     </div>
                     <p id="aiAgentLastUsed">Last used by an agent: not since the server started</p>
-                    <p class="help-text">Domains agents may read. 🔒 domains hold private data, and agents may relay answers through chat apps that aren't end-to-end encrypted, so leave those off unless you're comfortable with that.</p>
+                    <p class="help-text">Domains agents may access. AI Display permits tile writes. 🔒 domains hold private data, and agents may relay answers through chat apps that aren't end-to-end encrypted, so leave those off unless you're comfortable with that.</p>
                     <div id="aiAgentDomains" style="display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:0.5rem;">
                         <em>Loading data domains...</em>
                     </div>
@@ -24520,6 +24520,11 @@
                     const title = document.createElement('strong');
                     title.textContent = item.title || 'AI Display';
                     card.appendChild(title);
+                    const provenance = document.createElement('p');
+                    provenance.textContent = 'Source: ' + (item.source === 'agent' ? 'agent (shared token)' : 'assistant') +
+                        (item.createdAt ? ' · Created: ' + item.createdAt : '') +
+                        (item.updatedAt ? ' · Updated: ' + item.updatedAt + ' by ' + (item.updatedBy === 'agent' ? 'agent (shared token)' : 'assistant') : '');
+                    card.appendChild(provenance);
                     const expiry = document.createElement('p');
                     expiry.textContent = item.expiresAt ? 'Expires: ' + item.expiresAt : 'No expiry';
                     card.appendChild(expiry);

@@ -135,11 +135,11 @@ test('validateArgs rejects unknown, wrong-type and out-of-range arguments', () =
   assert(!validateArgs(schema, '{bad json').ok);
   assert(validateArgs(schema, '{"a":"x","n":2}').ok);
 });
-test('every domain has at least one read-only tool; no tool is a write tool', () => {
+test('every domain has tools and AI Display is the only write tool', () => {
   const { deps } = makeDeps();
   const reg = createToolRegistry(deps);
   for (const d of reg.domains()) assert(d.tools.length > 0, `domain ${d.id} has no tools`);
-  for (const n of reg.toolNames()) assert(/^(get|list|query|summarize)_/.test(n), `tool ${n} is not read-only named`);
+  for (const n of reg.toolNames()) assert(n === 'publish_ai_display' || /^(get|list|query|summarize)_/.test(n), `tool ${n} is not read-only named`);
   assert(reg.domains().length >= 15);
 });
 test('tool definitions only expose enabled domains', () => {
@@ -477,6 +477,7 @@ test('chat: disabled data access keeps plain prompt-only chat', async () => {
   const none = await assistant.chat(cfg, 'hi', [], { enabled: true, domains: {} }, { authenticated: true });
   assert.strictEqual(none.response, 'text only');
   assert.deepStrictEqual(enabledDomainsOf(undefined), []);
+  assert.deepStrictEqual(enabledDomainsOf({ enabled: true, domains: { ai_display: true } }), []);
   assert.strictEqual(normalizeDataAccess({ enabled: 'yes', domains: { cars: 'true' } }).domains.cars, false);
 });
 test('chat: model requests a tool, result is fed back, final answer returned with metadata', async () => {
