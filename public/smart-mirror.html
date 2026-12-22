@@ -3754,7 +3754,7 @@
                     innerContent = renderQrCodes(subWidget.data);
                     break;
                 case 'aiDisplay':
-                    innerContent = renderAiDisplay(subWidget.items);
+                    innerContent = renderAiDisplay(subWidget.items, subWidget.themeCss);
                     container.style.height = '100%';
                     break;
                 default:
@@ -3789,7 +3789,7 @@
             });
         }
 
-        function renderAiDisplay(items) {
+        function renderAiDisplay(items, themeCss) {
             const container = document.createElement('div');
             container.style.cssText = 'height:100%;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:12px';
             (Array.isArray(items) ? items : []).forEach(item => {
@@ -3819,7 +3819,9 @@
                 } else {
                     return;
                 }
-                frame.srcdoc = '<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'"><style>html,body{margin:0;color:white;font-family:sans-serif}img{max-width:100%}</style></head><body>' + template.innerHTML + '</body></html>';
+                const css = 'html,body{margin:0;color:white;font-family:sans-serif}img{max-width:100%}' +
+                    (typeof themeCss === 'string' ? themeCss : '');
+                frame.srcdoc = '<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'"><style>' + css + '</style></head><body>' + template.innerHTML + '</body></html>';
                 card.appendChild(frame);
                 container.appendChild(card);
                 if (Number.isFinite(expires)) {

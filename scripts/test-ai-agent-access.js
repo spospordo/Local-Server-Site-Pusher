@@ -260,13 +260,21 @@ test('MCP preparation registers Smart Mirror credentials before publishing', asy
     const { token } = store.generateToken();
     const displayRegistry = createToolRegistry({ redactor: freshRedactor, aiDisplay: display, now: Date.now });
     const server = await start(store, { registry: displayRegistry, redactor: freshRedactor, beforeToolCall });
+    const description = displayRegistry.definitionsFor(['ai_display']).find(t =>
+      t.function.name === 'publish_ai_display').function.description;
+    assert(description.includes('Only the class attribute is allowed'));
+    assert(description.includes('<div class="card accent-amber">'));
     const response = await request(server, { token, body: rpc('tools/call', {
-      name: 'publish_ai_display', arguments: { action: 'publish', title: mirrorSecret, type: 'html', content: `<p>${mirrorSecret}</p>` }
+      name: 'publish_ai_display', arguments: { action: 'publish', title: mirrorSecret, type: 'html',
+        content: `<div class="card unknown">${mirrorSecret}</div>` }
     }) });
-    assert.strictEqual(JSON.parse(response.json.result.content[0].text).result.ok, true);
+    const outcome = JSON.parse(response.json.result.content[0].text).result;
+    assert.strictEqual(outcome.ok, true);
+    assert.deepStrictEqual(outcome.data.warnings, ['Unknown style class dropped: unknown']);
     const item = display.list()[0];
     assert(!item.title.includes(mirrorSecret));
     assert(!item.content.includes(mirrorSecret));
+    assert(item.content.includes('class="card"'));
   } finally { display.close(); }
 });
 

@@ -5,7 +5,7 @@ const path = require('path');
 const sharp = require('sharp');
 const http = require('http');
 const { spawn } = require('child_process');
-const { createAiDisplay, LIMITS } = require('../modules/ai-display');
+const { createAiDisplay, LIMITS, STYLE_CLASSES, THEME_CSS } = require('../modules/ai-display');
 const { createToolRegistry } = require('../modules/ai-tools');
 const { createAssistant } = require('../modules/ai-assistant');
 const { createRedactor } = require('../modules/ai-redact');
@@ -30,6 +30,25 @@ async function test(name, fn) { await fn(); passed++; console.log(`PASS ${name}`
 
 async function main() {
   display = createAiDisplay({ directory, getConfig: () => config, now: () => clock, redact: t => redactor.redactString(t) });
+  await test('HTML keeps fixed classes, drops unknown classes with warnings', async () => {
+    const classes = Object.keys(STYLE_CLASSES);
+    assert.deepStrictEqual(classes, ['card', 'row', 'col', 'grid-2', 'center', 'title', 'subtitle',
+      'big', 'small', 'muted', 'mono', 'badge', 'icon', 'accent-blue', 'accent-green',
+      'accent-amber', 'accent-red', 'accent-purple']);
+    assert(THEME_CSS.includes('.card{'));
+    assert(!/url\s*\(|@import|@font-face|animation|https?:/i.test(THEME_CSS));
+    const published = await display.publish({ ...input,
+      content: '<div class="card unknown card future"><span class="icon icon">☀️</span></div>' });
+    assert.deepStrictEqual(published.warnings, [
+      'Unknown style class dropped: unknown', 'Unknown style class dropped: future'
+    ]);
+    assert.strictEqual(display.list().find(item => item.id === published.id).content,
+      '<div class="card"><span class="icon">☀️</span></div>');
+    const updated = await display.publish({ ...input, action: 'update', id: published.id,
+      content: '<p class="not-real">Updated</p>' });
+    assert.deepStrictEqual(updated.warnings, ['Unknown style class dropped: not-real']);
+    assert.strictEqual(display.list().find(item => item.id === updated.id).content, '<p>Updated</p>');
+  });
   await test('profile uses actual grid, layout and unavailable viewport', () => {
     const p = display.profile();
     assert.deepStrictEqual(p.orientations[0].grid, config.gridSize.portrait);
@@ -40,7 +59,8 @@ async function main() {
   });
   await test('HTML rejection and known secret redaction', async () => {
     for (const html of ['<script>alert(1)</script>', '<img src="https://example.com/a">', '<p style="color:red">x</p>',
-      '<svg><script>x</script></svg>', '<a href="javascript:alert(1)">x</a>', '<p onclick="x">x</p>']) {
+      '<style>.card{color:red}</style><p>x</p>', '<svg><script>x</script></svg>',
+      '<a href="javascript:alert(1)">x</a>', '<p onclick="x">x</p>']) {
       await assert.rejects(display.publish({ ...input, content: html }), /rejected/);
     }
     const result = await display.publish({ ...input, title: 'a-test-secret-value', content: '<p>a-test-secret-value</p>' });
@@ -237,10 +257,16 @@ async function main() {
     assert.strictEqual((await registry.executeAssistant('manage_ai_display', input, { authenticated: false })).kind, 'unauthorized');
     assert.strictEqual((await registry.executeAssistant('manage_ai_display', { ...input, x: 1 }, { authenticated: true })).kind, 'invalid_arguments');
     const description = registry.assistantDefinitions([])[0].function.description;
-    for (const phrase of ['"viewportStatus":"unavailable"', 'h1, h2', 'All attributes and styles',
-      'links, scripts, external resources', 'base64 data URIs', 'image/png, image/jpeg or image/webp', 'no SVG, URLs or paths']) {
+    for (const phrase of ['"viewportStatus":"unavailable"', 'h1, h2', 'Only the class attribute is allowed',
+      'accent-amber (amber)', 'Unknown classes are dropped with warnings', '<div class="card accent-amber">',
+      'All other attributes, <style> tags', 'links, scripts, external resources',
+      'base64 data URIs', 'image/png, image/jpeg or image/webp', 'no SVG, URLs or paths']) {
       assert(description.includes(phrase), `Missing tool guidance: ${phrase}`);
     }
+    const agentDescription = registry.definitionsFor(['ai_display']).find(t =>
+      t.function.name === 'publish_ai_display').function.description;
+    assert(agentDescription.includes('Only the class attribute is allowed'));
+    assert(agentDescription.includes('<div class="card accent-amber">'));
     assert((await registry.executeAssistant('manage_ai_display', input, { authenticated: true })).ok);
     widget.aiDisplayPublishingEnabled = false;
     assert.strictEqual((await registry.executeAssistant('manage_ai_display', input, { authenticated: true })).kind, 'disabled');
@@ -347,10 +373,12 @@ async function main() {
       assert.strictEqual(chat.body.dataAccess.toolCalls[0].ok, true);
       const list = await request('GET', '/admin/api/ai-display');
       assert.strictEqual(list.body.items.length, 1);
+      assert.strictEqual(list.body.themeCss, THEME_CSS);
       const id = list.body.items[0].id;
       const aggregated = await request('GET', '/api/smart-mirror/smart-widget');
       const sw = aggregated.body.subWidgets.find(w => w.type === 'aiDisplay');
       assert.deepStrictEqual(sw.items, list.body.items);
+      assert.strictEqual(sw.themeCss, THEME_CSS);
       assert.strictEqual(sw.contentSize, 'large');
       assert.notStrictEqual((await request('GET', '/api/smart-mirror/ai-display/version')).body.version, initial.body.version);
       assert.strictEqual((await request('DELETE', '/admin/api/ai-display/' + id)).status, 403);
@@ -377,6 +405,13 @@ async function main() {
       assert(agentItem.createdAt);
       assert.strictEqual(Date.parse(agentItem.expiresAt) - Date.parse(agentItem.createdAt), 60000);
       assert.notStrictEqual((await request('GET', '/api/smart-mirror/ai-display/version')).body.version, agentVersion);
+      const oversizedWarning = await call({ ...publishArgs, action: 'update', id: agentResult.data.id,
+        content: `<p class="${'x'.repeat(17000)}">Agent</p>` });
+      const fittedResult = JSON.parse(oversizedWarning.body.result.content[0].text).result;
+      assert(fittedResult.ok);
+      assert.strictEqual(fittedResult.data.id, agentResult.data.id);
+      assert(fittedResult.data.warnings[0].length < 17000);
+      assert(fittedResult.truncated);
       const large = await call({ ...publishArgs, type: 'image', content: 'data:image/png;base64,' + 'A'.repeat(120000) });
       assert.strictEqual(large.status, 200);
       assert.strictEqual(large.body.result.isError, true);

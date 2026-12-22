@@ -9,21 +9,82 @@ const sharp = require('sharp');
 const LIMITS = Object.freeze({ maxItems: 10, maxHtmlBytes: 32768, maxImageBytes: 512000,
   maxImageDimension: 2048, maxImagePixels: 4000000, maxTitleLength: 120,
   minTtlSeconds: 60, maxTtlSeconds: 86400, defaultTtlSeconds: 3600, writesPerMinute: 20 });
+const STYLE_CLASSES = Object.freeze({
+  card: 'rounded panel with padding and a subtle background',
+  row: 'children side by side, wrapping',
+  col: 'children stacked',
+  'grid-2': 'two equal columns',
+  center: 'centered text and children',
+  title: 'large heading',
+  subtitle: 'smaller heading',
+  big: 'very large number or word',
+  small: 'small text',
+  muted: 'dimmed text',
+  mono: 'monospace text',
+  badge: 'small pill-shaped label',
+  icon: 'large emoji or symbol',
+  'accent-blue': 'blue left border on a card, blue text elsewhere',
+  'accent-green': 'green left border on a card, green text elsewhere',
+  'accent-amber': 'amber left border on a card, amber text elsewhere',
+  'accent-red': 'red left border on a card, red text elsewhere',
+  'accent-purple': 'purple left border on a card, purple text elsewhere'
+});
+const THEME_CSS = `.card{padding:1rem;border-radius:.65rem;background:#181818}
+.row{display:flex;flex-flow:row wrap;align-items:center;gap:.8rem}
+.col{display:flex;flex-direction:column;gap:.3rem}
+.grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.8rem}
+.center{text-align:center;align-items:center}
+.title{font-size:1.55rem;font-weight:700;margin:.15rem 0}
+.subtitle{font-size:1.2rem;font-weight:600;margin:.1rem 0}
+.big{font-size:2.5rem;font-weight:700;line-height:1.1}
+.small{font-size:.85rem}
+.muted{color:#b8b8b8}
+.mono{font-family:monospace}
+.badge{display:inline-block;padding:.2rem .55rem;border-radius:999px;background:#333}
+.icon{font-size:2rem;line-height:1}
+.accent-blue{color:#70b7ff}
+.accent-blue.card{border-left:4px solid #70b7ff}
+.accent-green{color:#75d99a}
+.accent-green.card{border-left:4px solid #75d99a}
+.accent-amber{color:#ffd166}
+.accent-amber.card{border-left:4px solid #ffd166}
+.accent-red{color:#ff8585}
+.accent-red.card{border-left:4px solid #ff8585}
+.accent-purple{color:#c6a0ff}
+.accent-purple.card{border-left:4px solid #c6a0ff}`;
 const filenamePattern = /^[a-f0-9]{32}\.png$/;
 const allowedTags = new Set(['p', 'div', 'span', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
   'ul', 'ol', 'li', 'strong', 'b', 'em', 'i', 'u', 's', 'br', 'hr', 'blockquote',
   'pre', 'code', 'table', 'thead', 'tbody', 'tr', 'th', 'td']);
 
-function sanitizeHtml(html) {
+function sanitizeHtml(html, warnings = []) {
   const $ = cheerio.load(html, null, false);
   let unsafe = false;
+  const warnedClasses = new Set();
   $('*').each((_, node) => {
     if (!allowedTags.has(node.name)) {
       unsafe = true;
       $(node).remove();
       return;
     }
-    for (const attr of Object.keys(node.attribs || {})) { unsafe = true; $(node).removeAttr(attr); }
+    for (const attr of Object.keys(node.attribs || {})) {
+      if (attr !== 'class') {
+        unsafe = true;
+        $(node).removeAttr(attr);
+        continue;
+      }
+      const retained = [];
+      for (const name of node.attribs.class.split(/\s+/).filter(Boolean)) {
+        if (Object.hasOwn(STYLE_CLASSES, name)) {
+          if (!retained.includes(name)) retained.push(name);
+        } else if (!warnedClasses.has(name)) {
+          warnedClasses.add(name);
+          warnings.push(`Unknown style class dropped: ${name}`);
+        }
+      }
+      if (retained.length) $(node).attr('class', retained.join(' '));
+      else $(node).removeAttr('class');
+    }
   });
   if (unsafe) throw new Error('HTML rejected: unsupported tags or attributes');
   return $.html();
@@ -129,9 +190,10 @@ function createAiDisplay({ directory, getConfig, now = Date.now, imageProcessor 
     if (!Number.isInteger(ttl) || ttl < LIMITS.minTtlSeconds || ttl > LIMITS.maxTtlSeconds) throw new Error('Invalid TTL');
     let content;
     let image;
+    const warnings = [];
     if (args.type === 'html') {
       if (Buffer.byteLength(args.content) > LIMITS.maxHtmlBytes) throw new Error('HTML is too large');
-      content = sanitizeHtml(redact(args.content));
+      content = sanitizeHtml(redact(args.content), warnings);
       if (!content.trim()) throw new Error('HTML is empty after sanitization');
     } else {
       writes = writes.filter(t => t > now() - 60000);
@@ -178,7 +240,7 @@ function createAiDisplay({ directory, getConfig, now = Date.now, imageProcessor 
       updatedBy: source === 'agent' ? 'agent' : 'assistant',
       expiresAt: new Date(expiresAtMs).toISOString(), expiresAtMs });
     revision++;
-    return { id, expiresAt: new Date(expiresAtMs).toISOString() };
+    return { id, expiresAt: new Date(expiresAtMs).toISOString(), ...(warnings.length ? { warnings } : {}) };
   }
   const timer = setInterval(() => { if (items.size) { try { sync(); } catch (_) { /* retried on next operation */ } } }, 60000);
   timer.unref();
@@ -187,4 +249,4 @@ function createAiDisplay({ directory, getConfig, now = Date.now, imageProcessor 
     publish, sync, close: () => clearInterval(timer) };
 }
 
-module.exports = { createAiDisplay, sanitizeHtml, LIMITS };
+module.exports = { createAiDisplay, sanitizeHtml, LIMITS, STYLE_CLASSES, THEME_CSS };
