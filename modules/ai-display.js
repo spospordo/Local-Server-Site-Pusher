@@ -49,7 +49,7 @@ const THEME_CSS = `.card{padding:1rem;border-radius:.65rem;background:#181818}
 .theme-light .accent-blue{color:#1765a8}
 .accent-blue.card{border-left:4px solid currentColor}
 .accent-green{color:#75d99a}
-.theme-light .accent-green{color:#237a42}
+.theme-light .accent-green{color:#237242}
 .accent-green.card{border-left:4px solid currentColor}
 .accent-amber{color:#ffd166}
 .theme-light .accent-amber{color:#8a5900}
