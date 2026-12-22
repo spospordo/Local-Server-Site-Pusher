@@ -30,6 +30,7 @@ const STYLE_CLASSES = Object.freeze({
   'accent-purple': 'purple left border on a card, purple text elsewhere'
 });
 const THEME_CSS = `.card{padding:1rem;border-radius:.65rem;background:#181818}
+.theme-light .card{border-radius:15px;background:rgba(255,255,255,0.9);border:1px solid rgba(0,0,0,0.1);box-shadow:0 2px 10px rgba(0,0,0,0.1)}
 .row{display:flex;flex-flow:row wrap;align-items:center;gap:.8rem}
 .col{display:flex;flex-direction:column;gap:.3rem}
 .grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.8rem}
@@ -39,19 +40,26 @@ const THEME_CSS = `.card{padding:1rem;border-radius:.65rem;background:#181818}
 .big{font-size:2.5rem;font-weight:700;line-height:1.1}
 .small{font-size:.85rem}
 .muted{color:#b8b8b8}
+.theme-light .muted{color:#666}
 .mono{font-family:monospace}
 .badge{display:inline-block;padding:.2rem .55rem;border-radius:999px;background:#333}
+.theme-light .badge{background:rgba(0,0,0,0.08);color:#333}
 .icon{font-size:2rem;line-height:1}
 .accent-blue{color:#70b7ff}
-.accent-blue.card{border-left:4px solid #70b7ff}
+.theme-light .accent-blue{color:#1765a8}
+.accent-blue.card{border-left:4px solid currentColor}
 .accent-green{color:#75d99a}
-.accent-green.card{border-left:4px solid #75d99a}
+.theme-light .accent-green{color:#237242}
+.accent-green.card{border-left:4px solid currentColor}
 .accent-amber{color:#ffd166}
-.accent-amber.card{border-left:4px solid #ffd166}
+.theme-light .accent-amber{color:#8a5900}
+.accent-amber.card{border-left:4px solid currentColor}
 .accent-red{color:#ff8585}
-.accent-red.card{border-left:4px solid #ff8585}
+.theme-light .accent-red{color:#b52f2f}
+.accent-red.card{border-left:4px solid currentColor}
 .accent-purple{color:#c6a0ff}
-.accent-purple.card{border-left:4px solid #c6a0ff}`;
+.theme-light .accent-purple{color:#7544a8}
+.accent-purple.card{border-left:4px solid currentColor}`;
 const filenamePattern = /^[a-f0-9]{32}\.png$/;
 const allowedTags = new Set(['p', 'div', 'span', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
   'ul', 'ol', 'li', 'strong', 'b', 'em', 'i', 'u', 's', 'br', 'hr', 'blockquote',
