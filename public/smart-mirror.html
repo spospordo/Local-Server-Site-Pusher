@@ -680,6 +680,35 @@
             overflow: hidden;
         }
 
+        .widget[data-type="smartWidget"] .widget-content {
+            overflow-y: auto;
+            justify-content: flex-start;
+            align-items: stretch;
+        }
+
+        .smart-widget-simultaneous,
+        .smart-widget-adaptive-stack,
+        .smart-widget-adaptive-cycle,
+        .smart-widget-adaptive-stack > .smart-sub-widget,
+        .widget[data-type="smartWidget"] .widget-content > .smart-sub-widget {
+            flex-shrink: 0;
+        }
+
+        .ai-display-item {
+            --accent-rgb: 70, 150, 230;
+            padding: 15px;
+            border-radius: 10px;
+            border: 2px solid rgba(var(--accent-rgb), 0.6);
+            box-shadow: 0 0 20px rgba(var(--accent-rgb), 0.3);
+            background: linear-gradient(135deg, rgba(var(--accent-rgb), 0.2) 0%, rgba(var(--accent-rgb), 0.1) 100%);
+            box-sizing: border-box;
+            width: 100%;
+        }
+        .ai-display-item.accent-green { --accent-rgb: 0, 180, 130; }
+        .ai-display-item.accent-amber { --accent-rgb: 255, 153, 68; }
+        .ai-display-item.accent-red { --accent-rgb: 220, 70, 70; }
+        .ai-display-item.accent-purple { --accent-rgb: 106, 76, 255; }
+
         .qr-codes-widget {
             width: 100%;
         }
@@ -926,9 +955,13 @@
         }
 
         body.theme-light .smart-sub-widget-medications {
-            background: linear-gradient(135deg, rgba(106, 76, 255, 0.16) 0%, rgba(76, 110, 245, 0.08) 100%) !important;
-            border: 2px solid rgba(106, 76, 255, 0.45) !important;
-            box-shadow: 0 0 16px rgba(106, 76, 255, 0.18);
+            background: linear-gradient(135deg, rgba(106, 76, 255, 0.2) 0%, rgba(76, 110, 245, 0.1) 100%) !important;
+            border: 2px solid rgba(106, 76, 255, 0.6) !important;
+            box-shadow: 0 0 20px rgba(106, 76, 255, 0.3);
+        }
+
+        body.theme-light .smart-sub-widget-medications .medication-highlight {
+            color: #51309b !important;
         }
 
         .drive-time-event-card {
@@ -3496,9 +3529,8 @@
                     const container = document.createElement('div');
                     container.className = 'smart-widget-simultaneous';
                     container.style.width = '100%';
-                    container.style.overflow = 'hidden';
+                    container.style.overflow = 'visible';
                     container.style.minWidth = '0';
-                    container.style.height = '100%';
                     container.style.gap = '15px';
 
                     if (currentOrientation === 'portrait') {
@@ -3515,9 +3547,8 @@
                         const subDiv = renderSubWidget(subWidget);
                         if (subDiv) {
                             if (currentOrientation === 'portrait') {
-                                // In portrait flex-column layout each sub-widget should grow equally
-                                subDiv.style.flex = '1';
-                                subDiv.style.minHeight = '0';
+                                // Keep each portrait card at its natural height.
+                                subDiv.style.flex = '0 0 auto';
                             }
                             container.appendChild(subDiv);
                         }
@@ -3571,8 +3602,7 @@
                     stackContainer.style.display = 'flex';
                     stackContainer.style.flexDirection = 'column';
                     stackContainer.style.gap = '15px';
-                    stackContainer.style.overflowY = 'auto';
-                    stackContainer.style.maxHeight = '100%';
+                    stackContainer.style.overflow = 'visible';
                     stackContainer.style.width = '100%';
                     stackContainer.style.minWidth = '0';
                     
@@ -3621,11 +3651,10 @@
                             const cycleContainer = document.createElement('div');
                             cycleContainer.className = 'smart-widget-adaptive-cycle';
                             cycleContainer.style.marginTop = '15px';
-                            cycleContainer.style.flex = '1';
-                            cycleContainer.style.minHeight = '0';
+                            cycleContainer.style.flex = '0 0 auto';
                             cycleContainer.style.width = '100%';
                             cycleContainer.style.minWidth = '0';
-                            cycleContainer.style.overflow = 'hidden';
+                            cycleContainer.style.overflow = 'visible';
                             content.appendChild(cycleContainer);
                             
                             // Initialize and start cycling in the cycle container
@@ -3756,7 +3785,9 @@
                     break;
                 case 'aiDisplay':
                     innerContent = renderAiDisplay(subWidget.items, subWidget.themeCss);
-                    container.style.height = '100%';
+                    container.style.padding = '0';
+                    container.style.background = 'transparent';
+                    container.style.overflow = 'visible';
                     break;
                 default:
                     return null;
@@ -3799,20 +3830,16 @@
 
         function renderAiDisplay(items, themeCss) {
             const container = document.createElement('div');
-            container.style.cssText = 'height:100%;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:12px';
+            container.style.cssText = 'display:flex;flex-direction:column;gap:12px';
             (Array.isArray(items) ? items : []).forEach(item => {
                 const expires = Date.parse(item.expiresAt);
                 if (Number.isFinite(expires) && expires <= Date.now()) return;
                 const card = document.createElement('div');
                 card.className = 'ai-display-item';
-                card.style.cssText = 'min-height:160px;flex:1;display:flex;flex-direction:column';
-                const title = document.createElement('div');
-                title.textContent = item.title || 'AI Display';
-                card.appendChild(title);
                 const frame = document.createElement('iframe');
                 frame.setAttribute('sandbox', '');
                 frame.title = item.title || 'AI Display';
-                frame.style.cssText = 'width:100%;height:100%;min-height:130px;border:0;background:transparent';
+                frame.style.cssText = 'display:block;width:100%;height:150px;border:0;background:transparent';
                 const template = document.createElement('template');
                 if (item.type === 'html') {
                     // This inert template is serialized only into the sandboxed document.
@@ -3827,10 +3854,19 @@
                 } else {
                     return;
                 }
+                const authoredCard = template.content.querySelector('.card');
+                const accent = ['accent-blue', 'accent-green', 'accent-amber', 'accent-red', 'accent-purple']
+                    .find(name => authoredCard && authoredCard.classList.contains(name)) || 'accent-blue';
+                card.classList.add(accent);
+                const title = document.createElement('div');
+                title.className = 'eyebrow ' + accent;
+                title.textContent = item.title || 'AI Display';
                 const theme = document.body.classList.contains('theme-light') ? 'light' : 'dark';
                 const css = 'html,body{margin:0;font-family:sans-serif;background:transparent}body{color:white}body.theme-light{color:#333}img{max-width:100%}' +
-                    (typeof themeCss === 'string' ? themeCss : '');
-                frame.srcdoc = '<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'"><style>' + css + '</style></head><body class="theme-' + theme + '">' + template.innerHTML + '</body></html>';
+                    (typeof themeCss === 'string' ? themeCss : '') +
+                    '.eyebrow{font-size:.75rem;font-weight:700;letter-spacing:.1em;opacity:.7;margin-bottom:8px;text-transform:uppercase}' +
+                    'body .ai-display-content > .card{padding:0;border:0;border-radius:0;background:transparent;box-shadow:none}';
+                frame.srcdoc = '<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'"><style>' + css + '</style></head><body class="theme-' + theme + '">' + title.outerHTML + '<div class="ai-display-content">' + template.innerHTML + '</div></body></html>';
                 card.appendChild(frame);
                 container.appendChild(card);
                 if (Number.isFinite(expires)) {
@@ -5629,13 +5665,11 @@
 
             if (currentDayIncomplete) {
                 const reminder = document.createElement('div');
+                reminder.className = 'medication-highlight';
                 reminder.style.fontSize = '1rem';
                 reminder.style.fontWeight = '700';
                 reminder.style.color = '#d6ccff';
                 reminder.style.lineHeight = '1.3';
-                reminder.style.whiteSpace = 'nowrap';
-                reminder.style.overflow = 'hidden';
-                reminder.style.textOverflow = 'ellipsis';
                 reminder.textContent = '💊 Medication check-in needed today';
                 container.appendChild(reminder);
                 return container;
@@ -5652,6 +5686,7 @@
             container.appendChild(sectionHeading);
 
             const summary = document.createElement('div');
+            summary.className = 'medication-highlight';
             summary.style.fontSize = '1rem';
             summary.style.fontWeight = '700';
             summary.style.color = '#d6ccff';

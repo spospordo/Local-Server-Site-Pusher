@@ -80,7 +80,10 @@ async function main() {
     ], themeCss);
     w.document.body.appendChild(result);
     assert.strictEqual(result.querySelectorAll('iframe').length, 2);
-    assert.strictEqual(result.firstChild.firstChild.textContent, '<img src=x>');
+    assert.strictEqual(result.firstChild.firstChild.tagName, 'IFRAME');
+    const firstFrameDoc = new JSDOM(result.firstChild.firstChild.srcdoc).window.document;
+    assert.strictEqual(firstFrameDoc.querySelector('.eyebrow').textContent, '<img src=x>');
+    assert.strictEqual(firstFrameDoc.querySelectorAll('img').length, 0);
     assert.strictEqual(result.querySelectorAll('img').length, 0);
     for (const frame of result.querySelectorAll('iframe')) {
         assert.strictEqual(frame.getAttribute('sandbox'), '');
@@ -94,23 +97,27 @@ async function main() {
     assert(unthemed.querySelector('iframe').srcdoc.includes('body{color:white}body.theme-light{color:#333}'));
 
     const themed = w.renderAiDisplay([
-        { type: 'html', content: '<div class="card">Plain</div><div class="card accent-amber"><span class="muted">Amber</span></div>' }
+        { title: 'Maint', type: 'html', content: '<div class="card accent-amber"><span class="muted">due in 3 days</span></div>' }
     ], THEME_CSS);
     w.document.body.appendChild(themed);
     const themedFrame = themed.querySelector('iframe');
     const frameStyles = () => {
         const frameWindow = new JSDOM(themedFrame.srcdoc).window;
-        const cards = frameWindow.document.querySelectorAll('.card');
+        const card = frameWindow.document.querySelector('.card');
         return {
             body: frameWindow.getComputedStyle(frameWindow.document.body),
-            plain: frameWindow.getComputedStyle(cards[0]),
-            accent: frameWindow.getComputedStyle(cards[1]),
-            muted: frameWindow.getComputedStyle(cards[1].firstChild)
+            title: frameWindow.getComputedStyle(frameWindow.document.querySelector('.eyebrow')),
+            accent: frameWindow.getComputedStyle(card),
+            muted: frameWindow.getComputedStyle(card.firstChild)
         };
     };
+    assert(themed.firstChild.classList.contains('accent-amber'));
+    assert.strictEqual(new JSDOM(themedFrame.srcdoc).window.document.querySelector('.eyebrow').textContent, 'Maint');
+    assert(THEME_CSS.includes('border:2px solid rgba(var(--accent-rgb),0.6)'));
+    assert(!THEME_CSS.includes('border-left'));
     let styles = frameStyles();
     assert.strictEqual(styles.body.color, 'rgb(255, 255, 255)');
-    assert.strictEqual(styles.plain.backgroundColor, 'rgb(24, 24, 24)');
+    assert.strictEqual(styles.title.textTransform, 'uppercase');
     assert.strictEqual(styles.accent.color, 'rgb(255, 209, 102)');
     w.eval('var currentOrientation = "portrait", config = {};' +
         extract(mirror, 'async function checkAndUpdateTheme()', '// Load configuration and initialize dashboard'));
@@ -121,10 +128,8 @@ async function main() {
     assert(themedFrame.srcdoc.includes('<body class="theme-light">'));
     styles = frameStyles();
     assert.strictEqual(styles.body.color, 'rgb(51, 51, 51)');
-    assert.strictEqual(styles.plain.backgroundColor, 'rgba(255, 255, 255, 0.9)');
-    assert.strictEqual(styles.accent.backgroundColor, 'rgba(255, 255, 255, 0.9)');
     assert.strictEqual(styles.accent.color, 'rgb(138, 89, 0)');
-    assert.strictEqual(styles.accent.borderLeftWidth, '4px');
+    assert.strictEqual(styles.accent.borderWidth, '0px');
     assert.strictEqual(styles.muted.color, 'rgb(102, 102, 102)');
     const lightFrame = w.renderAiDisplay([{ type: 'html', content: '<div class="card">Light</div>' }], THEME_CSS).querySelector('iframe');
     assert(lightFrame.srcdoc.includes('<body class="theme-light">'));
@@ -132,7 +137,6 @@ async function main() {
     await w.checkAndUpdateTheme();
     styles = frameStyles();
     assert.strictEqual(styles.body.color, 'rgb(255, 255, 255)');
-    assert.strictEqual(styles.plain.backgroundColor, 'rgb(24, 24, 24)');
     themed.remove();
     await new Promise(resolve => setTimeout(resolve, 150));
     assert.strictEqual(result.children.length, 0);
@@ -179,6 +183,42 @@ async function main() {
         extract(mirror, 'async function updateSmartWidget(', '// Render individual sub-widget'));
     w.fetch = async () => ({ json: async () => ({ success: true, subWidgets: [] }) });
     assert.strictEqual(await w.updateSmartWidget(w.document.getElementById('widget-smartWidget'), {}), true);
+
+    const layoutDom = new JSDOM(`<style>${extract(mirror, '<style>', '</style>').slice(7)}</style>
+        <div class="widget" data-type="smartWidget"><div class="widget-content" id="widget-smartWidget"></div></div>`,
+        { runScripts: 'outside-only' });
+    const layout = layoutDom.window;
+    layout.eval(`var smartWidgetCycleInterval = null, currentOrientation = 'portrait';
+        function renderSubWidget(item) {
+            const card = document.createElement('div');
+            card.className = 'smart-sub-widget';
+            card.textContent = item.type;
+            return card;
+        }
+        function cycleSubWidget(container, items) { container.appendChild(renderSubWidget(items[0])); }
+        ${extract(mirror, 'async function updateSmartWidget(', '// Render individual sub-widget')}`);
+    const subWidgets = [
+        { type: 'driveTime' }, { type: 'spacexLaunch' }, { type: 'aiDisplay' },
+        { type: 'medications', contentSize: 'large' }
+    ];
+    let displayMode = 'adaptive';
+    layout.fetch = async () => ({ json: async () => ({ success: true, displayMode, simultaneousMax: 3, subWidgets }) });
+    const column = layout.document.getElementById('widget-smartWidget');
+    await layout.updateSmartWidget(column, {});
+    const stack = column.querySelector('.smart-widget-adaptive-stack');
+    assert.strictEqual(stack.children.length, 3);
+    assert.strictEqual(layout.getComputedStyle(column).overflowY, 'auto');
+    assert.strictEqual(layout.getComputedStyle(stack).flexShrink, '0');
+    assert.strictEqual(layout.getComputedStyle(stack.firstChild).flexShrink, '0');
+    assert.strictEqual(stack.style.overflow, 'visible');
+    assert.strictEqual(column.querySelector('.smart-widget-adaptive-cycle').style.overflow, 'visible');
+    displayMode = 'simultaneous';
+    await layout.updateSmartWidget(column, {});
+    const simultaneous = column.querySelector('.smart-widget-simultaneous');
+    assert.strictEqual(simultaneous.children.length, 3);
+    assert.strictEqual(simultaneous.style.overflow, 'visible');
+    assert.strictEqual(simultaneous.firstChild.style.flex, '0 0 auto');
+    layoutDom.window.close();
 
     let activeIntervals = 0, startedIntervals = 0;
     w.setInterval = () => { activeIntervals++; startedIntervals++; return startedIntervals; };

@@ -502,8 +502,8 @@ async function run() {
     assert.ok(renderedMedications, 'public smart mirror renderer should return content for medication alerts');
     mirrorDom.window.document.getElementById('root').appendChild(renderedMedications);
     const mirrorText = mirrorDom.window.document.getElementById('root').textContent;
-    assert.strictEqual(renderedMedications.children.length, 1, 'current-day incomplete reminder should render as a single line');
-    assert.strictEqual(renderedMedications.firstElementChild?.style.whiteSpace, 'nowrap', 'current-day incomplete reminder should stay constrained to one line');
+    assert.strictEqual(renderedMedications.children.length, 1, 'current-day incomplete reminder should render as a single message');
+    assert.notStrictEqual(renderedMedications.firstElementChild?.style.whiteSpace, 'nowrap', 'current-day reminder should wrap instead of clipping');
     assert.ok(mirrorText.includes('Medication check-in needed today'), 'mirror renderer should show a concise current-day reminder');
     assert.ok(!mirrorText.includes('Casey'), 'current-day incomplete reminder should not expose selected user names');
     assert.ok(!mirrorText.includes('Missing days') && !mirrorText.includes('Missing day'), 'current-day incomplete reminder should avoid detailed missing-day follow-up text');
