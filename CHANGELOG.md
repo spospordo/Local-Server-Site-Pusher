@@ -9,6 +9,17 @@ All notable changes to this project will be documented in this file.
 - **Improved Flight Validation Logging**: Added detailed logging to track API key usage and presence during flight validation operations for easier debugging.
 - **Enhanced Error Messages**: Flight validation errors now provide more specific and actionable guidance, directing users to Smart Mirror settings when API key issues occur.
 
+## [2.34.15] - 2026-12-22
+
+### Patch Update
+- Automated version bump based on recent changes
+- Changes included:
+  - Merge pull request #741 from spospordo/copilot/ai-display-style-classes
+  - Preserve AI Display metadata in oversized results
+  - Add safe styled classes to AI Display tiles
+  - Initial plan
+
+
 ## [2.34.14] - 2026-12-21
 
 ### Patch Update
