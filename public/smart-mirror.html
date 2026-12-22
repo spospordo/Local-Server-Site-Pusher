@@ -1403,6 +1403,7 @@
                         } else {
                             document.body.classList.remove('theme-light');
                         }
+                        updateAiDisplayTheme();
                     } else {
                         console.log(`[Smart Mirror] Theme unchanged: ${currentTheme}`);
                     }
@@ -3789,6 +3790,13 @@
             });
         }
 
+        function updateAiDisplayTheme() {
+            const theme = document.body.classList.contains('theme-light') ? 'light' : 'dark';
+            document.querySelectorAll('.ai-display-item iframe').forEach(frame => {
+                frame.srcdoc = frame.srcdoc.replace(/<body class="theme-(?:light|dark)">/, '<body class="theme-' + theme + '">');
+            });
+        }
+
         function renderAiDisplay(items, themeCss) {
             const container = document.createElement('div');
             container.style.cssText = 'height:100%;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:12px';
@@ -3819,9 +3827,10 @@
                 } else {
                     return;
                 }
-                const css = 'html,body{margin:0;color:white;font-family:sans-serif}img{max-width:100%}' +
+                const theme = document.body.classList.contains('theme-light') ? 'light' : 'dark';
+                const css = 'html,body{margin:0;font-family:sans-serif;background:transparent}body{color:white}body.theme-light{color:#333}img{max-width:100%}' +
                     (typeof themeCss === 'string' ? themeCss : '');
-                frame.srcdoc = '<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'"><style>' + css + '</style></head><body>' + template.innerHTML + '</body></html>';
+                frame.srcdoc = '<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'"><style>' + css + '</style></head><body class="theme-' + theme + '">' + template.innerHTML + '</body></html>';
                 card.appendChild(frame);
                 container.appendChild(card);
                 if (Number.isFinite(expires)) {

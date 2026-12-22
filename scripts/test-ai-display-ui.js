@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const { JSDOM } = require('jsdom');
+const { THEME_CSS } = require('../modules/ai-display');
 
 const root = path.join(__dirname, '..');
 const mirror = fs.readFileSync(path.join(root, 'public/smart-mirror.html'), 'utf8');
@@ -90,7 +91,49 @@ async function main() {
     assert.strictEqual(w.hacked, undefined);
     const unthemed = w.renderAiDisplay([{ title: 'No theme', type: 'html', content: '<p>x</p>' }]);
     assert(!unthemed.querySelector('iframe').srcdoc.includes(themeCss));
-    assert(unthemed.querySelector('iframe').srcdoc.includes('<style>html,body{margin:0;color:white;font-family:sans-serif}img{max-width:100%}</style>'));
+    assert(unthemed.querySelector('iframe').srcdoc.includes('body{color:white}body.theme-light{color:#333}'));
+
+    const themed = w.renderAiDisplay([
+        { type: 'html', content: '<div class="card">Plain</div><div class="card accent-amber"><span class="muted">Amber</span></div>' }
+    ], THEME_CSS);
+    w.document.body.appendChild(themed);
+    const themedFrame = themed.querySelector('iframe');
+    const frameStyles = () => {
+        const frameWindow = new JSDOM(themedFrame.srcdoc).window;
+        const cards = frameWindow.document.querySelectorAll('.card');
+        return {
+            body: frameWindow.getComputedStyle(frameWindow.document.body),
+            plain: frameWindow.getComputedStyle(cards[0]),
+            accent: frameWindow.getComputedStyle(cards[1]),
+            muted: frameWindow.getComputedStyle(cards[1].firstChild)
+        };
+    };
+    let styles = frameStyles();
+    assert.strictEqual(styles.body.color, 'rgb(255, 255, 255)');
+    assert.strictEqual(styles.plain.backgroundColor, 'rgb(24, 24, 24)');
+    assert.strictEqual(styles.accent.color, 'rgb(255, 209, 102)');
+    w.eval('var currentOrientation = "portrait", config = {};' +
+        extract(mirror, 'async function checkAndUpdateTheme()', '// Load configuration and initialize dashboard'));
+    let nextTheme = 'light';
+    w.fetch = async () => ({ json: async () => ({ success: true, config: { calculatedTheme: nextTheme } }) });
+    await w.checkAndUpdateTheme();
+    assert(w.document.body.classList.contains('theme-light'));
+    assert(themedFrame.srcdoc.includes('<body class="theme-light">'));
+    styles = frameStyles();
+    assert.strictEqual(styles.body.color, 'rgb(51, 51, 51)');
+    assert.strictEqual(styles.plain.backgroundColor, 'rgba(255, 255, 255, 0.9)');
+    assert.strictEqual(styles.accent.backgroundColor, 'rgba(255, 255, 255, 0.9)');
+    assert.strictEqual(styles.accent.color, 'rgb(138, 89, 0)');
+    assert.strictEqual(styles.accent.borderLeftWidth, '4px');
+    assert.strictEqual(styles.muted.color, 'rgb(102, 102, 102)');
+    const lightFrame = w.renderAiDisplay([{ type: 'html', content: '<div class="card">Light</div>' }], THEME_CSS).querySelector('iframe');
+    assert(lightFrame.srcdoc.includes('<body class="theme-light">'));
+    nextTheme = 'dark';
+    await w.checkAndUpdateTheme();
+    styles = frameStyles();
+    assert.strictEqual(styles.body.color, 'rgb(255, 255, 255)');
+    assert.strictEqual(styles.plain.backgroundColor, 'rgb(24, 24, 24)');
+    themed.remove();
     await new Promise(resolve => setTimeout(resolve, 150));
     assert.strictEqual(result.children.length, 0);
 
