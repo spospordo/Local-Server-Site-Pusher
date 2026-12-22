@@ -9,6 +9,17 @@ All notable changes to this project will be documented in this file.
 - **Improved Flight Validation Logging**: Added detailed logging to track API key usage and presence during flight validation operations for easier debugging.
 - **Enhanced Error Messages**: Flight validation errors now provide more specific and actionable guidance, directing users to Smart Mirror settings when API key issues occur.
 
+## [2.34.16] - 2026-12-22
+
+### Patch Update
+- Automated version bump based on recent changes
+- Changes included:
+  - Merge pull request #743 from spospordo/copilot/fix-ai-display-tiles-theme
+  - Fix accent-green color in light theme
+  - Make AI Display cards follow the mirror theme
+  - Initial plan
+
+
 ## [2.34.15] - 2026-12-22
 
 ### Patch Update
