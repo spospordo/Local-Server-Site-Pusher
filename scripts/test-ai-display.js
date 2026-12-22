@@ -32,18 +32,18 @@ async function main() {
   display = createAiDisplay({ directory, getConfig: () => config, now: () => clock, redact: t => redactor.redactString(t) });
   await test('HTML keeps fixed classes, drops unknown classes with warnings', async () => {
     const classes = Object.keys(STYLE_CLASSES);
-    assert.deepStrictEqual(classes, ['card', 'row', 'col', 'grid-2', 'center', 'title', 'subtitle',
+    assert.deepStrictEqual(classes, ['card', 'row', 'col', 'grid-2', 'center', 'title', 'subtitle', 'eyebrow',
       'big', 'small', 'muted', 'mono', 'badge', 'icon', 'accent-blue', 'accent-green',
       'accent-amber', 'accent-red', 'accent-purple']);
     assert(THEME_CSS.includes('.card{'));
     assert(!/url\s*\(|@import|@font-face|animation|https?:/i.test(THEME_CSS));
     const published = await display.publish({ ...input,
-      content: '<div class="card unknown card future"><span class="icon icon">☀️</span></div>' });
+      content: '<div class="card unknown card future"><span class="eyebrow icon icon">☀️</span></div>' });
     assert.deepStrictEqual(published.warnings, [
       'Unknown style class dropped: unknown', 'Unknown style class dropped: future'
     ]);
     assert.strictEqual(display.list().find(item => item.id === published.id).content,
-      '<div class="card"><span class="icon">☀️</span></div>');
+      '<div class="card"><span class="eyebrow icon">☀️</span></div>');
     const updated = await display.publish({ ...input, action: 'update', id: published.id,
       content: '<p class="not-real">Updated</p>' });
     assert.deepStrictEqual(updated.warnings, ['Unknown style class dropped: not-real']);
