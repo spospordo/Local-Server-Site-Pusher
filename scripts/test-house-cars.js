@@ -279,6 +279,8 @@ function testCarComplianceRecords() {
     }
     assert.strictEqual(house.updateCar('legacy', { smogSettings: { mode: 'date', dueDate: '2026-02-30' } }).success, false);
     assert.strictEqual(house.updateCar('legacy', { smogSettings: { mode: 'date', dueDate: '2028-02-29' } }).success, true);
+    assert.strictEqual(house.updateCar('legacy', { smogTests: [{ date: 'invalid' }] }).success, false);
+    assert.strictEqual(house.updateCar('legacy', { registrations: [] }).success, false);
     assert.strictEqual(house.saveCarComplianceRecord('legacy', 'smogTests', null, { date: '2026-02-30', result: 'Pass' }).success, false);
     assert.strictEqual(house.saveCarComplianceRecord('legacy', 'smogTests', null, { date: '2026-02-28', result: '' }).success, false);
     assert.strictEqual(house.saveCarComplianceRecord('legacy', 'smogTests', null, { date: '2026-02-28', result: 'Pass', notes: 'Clean' }).success, true);
@@ -309,14 +311,16 @@ function testCarComplianceRecords() {
     const routeBlock = server.slice(server.indexOf("for (const [route, type] of [['smog'"), server.indexOf('// =============================================================================\n// House Lists API'));
     const routes = {};
     const auth = () => {};
+    const csrf = () => {};
     const app = {};
     for (const method of ['post', 'put', 'delete']) {
-      app[method] = (route, middleware, handler) => {
+      app[method] = (route, middleware, csrfMiddleware, handler) => {
         assert.strictEqual(middleware, auth, `${method} ${route} should require authentication`);
+        assert.strictEqual(csrfMiddleware, csrf, `${method} ${route} should require a CSRF token`);
         routes[`${method} ${route}`] = handler;
       };
     }
-    vm.runInNewContext(extractFunction(server, 'function getHouseCarsErrorStatus\\s*\\([^)]*\\)\\s*') + '\n' + routeBlock, { app, house, requireAuth: auth });
+    vm.runInNewContext(extractFunction(server, 'function getHouseCarsErrorStatus\\s*\\([^)]*\\)\\s*') + '\n' + routeBlock, { app, house, requireAuth: auth, requireAdminCsrf: csrf });
     const invoke = (method, route, params, body) => {
       const response = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; } };
       routes[`${method} ${route}`]({ params, body }, response);

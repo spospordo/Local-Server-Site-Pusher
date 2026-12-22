@@ -11394,7 +11394,13 @@ app.post('/admin/api/house/cars', requireAuth, (req, res) => {
 });
 
 // Update a car
-app.put('/admin/api/house/cars/:id', requireAuth, (req, res) => {
+app.put('/admin/api/house/cars/:id', requireAuth, (req, res, next) => {
+  const body = req.body || {};
+  if ('smogSettings' in body || 'smogTests' in body || 'registrations' in body) {
+    return requireAdminCsrf(req, res, next);
+  }
+  next();
+}, (req, res) => {
   try {
     const result = house.updateCar(req.params.id, req.body);
     if (result.success) {
@@ -11553,21 +11559,21 @@ for (const [route, type] of [['smog', 'smogTests'], ['registrations', 'registrat
     if (result.success) return res.json({ success: true });
     return res.status(getHouseCarsErrorStatus(result.error)).json({ error: result.error });
   };
-  app.post(base, requireAuth, (req, res) => {
+  app.post(base, requireAuth, requireAdminCsrf, (req, res) => {
     try {
       respond(res, house.saveCarComplianceRecord(req.params.carId, type, null, req.body));
     } catch (err) {
       res.status(500).json({ error: 'Failed to save record: ' + err.message });
     }
   });
-  app.put(`${base}/:recordId`, requireAuth, (req, res) => {
+  app.put(`${base}/:recordId`, requireAuth, requireAdminCsrf, (req, res) => {
     try {
       respond(res, house.saveCarComplianceRecord(req.params.carId, type, req.params.recordId, req.body));
     } catch (err) {
       res.status(500).json({ error: 'Failed to save record: ' + err.message });
     }
   });
-  app.delete(`${base}/:recordId`, requireAuth, (req, res) => {
+  app.delete(`${base}/:recordId`, requireAuth, requireAdminCsrf, (req, res) => {
     try {
       respond(res, house.deleteCarComplianceRecord(req.params.carId, type, req.params.recordId));
     } catch (err) {

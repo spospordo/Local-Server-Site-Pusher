@@ -27006,9 +27006,10 @@
 
         async function sendCarCompliance(url, method, data, carId, type) {
             try {
+                const csrfToken = await aiAgentGetCsrfToken();
                 const response = await fetch(url, {
                     method,
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: { 'Content-Type': 'application/json', 'X-Admin-CSRF-Token': csrfToken },
                     ...(data ? { body: JSON.stringify(data) } : {})
                 });
                 const result = await response.json();

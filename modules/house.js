@@ -562,6 +562,9 @@ function addCar(car) {
 
 // Update a car
 function updateCar(id, car) {
+  if ('smogTests' in car || 'registrations' in car) {
+    return { success: false, error: 'Smog and registration records must be managed individually' };
+  }
   const cars = getCarsData();
   const index = cars.vehicles.findIndex(vehicle => vehicle.id === id);
   if (index !== -1) {
