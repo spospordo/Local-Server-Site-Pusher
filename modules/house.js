@@ -423,6 +423,85 @@ function calculateInsuranceTermMonths(startIso, endIso) {
   return Math.max(0, months);
 }
 
+function normalizeCarsDate(value, fieldName, optional = false) {
+  const date = normalizeOptionalCarsValue(value);
+  if (!date && optional) return { value: '' };
+  if (!date) return { error: `${fieldName} is required` };
+  const parsed = new Date(`${date}T00:00:00.000Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date || date.startsWith('0000-')) {
+    return { error: `${fieldName} must be a valid date (YYYY-MM-DD)` };
+  }
+  return { value: date };
+}
+
+function normalizeSmogSettings(settings) {
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+    return { error: 'Smog settings must be valid' };
+  }
+  const mode = settings.mode || 'unknown';
+  if (!['unknown', 'not-applicable', 'date', 'interval'].includes(mode)) {
+    return { error: 'Smog due mode must be valid' };
+  }
+  if (mode === 'date') {
+    const date = normalizeCarsDate(settings.dueDate, 'Smog due date');
+    if (date.error) return date;
+    return { value: { mode, dueDate: date.value } };
+  }
+  if (mode === 'interval') {
+    const months = Number(settings.intervalMonths);
+    if (!Number.isInteger(months) || months < 1 || months > 1200) {
+      return { error: 'Smog interval must be a whole number between 1 and 1200 months' };
+    }
+    return { value: { mode, intervalMonths: months } };
+  }
+  return { value: { mode } };
+}
+
+function saveCarComplianceRecord(carId, type, recordId, record) {
+  const cars = getCarsData();
+  const car = cars.vehicles.find(vehicle => vehicle.id === carId);
+  if (!car) return { success: false, error: 'Car not found' };
+  const records = car[type];
+  const index = recordId ? records.findIndex(item => item.id === recordId) : -1;
+  if (recordId && index === -1) return { success: false, error: 'Record not found' };
+  const updated = { ...(index === -1 ? {} : records[index]), ...record };
+  const date = normalizeCarsDate(updated.date, type === 'smogTests' ? 'Test date' : 'Renewal date');
+  if (date.error) return { success: false, error: date.error };
+  updated.date = date.value;
+  updated.notes = normalizeOptionalCarsValue(updated.notes);
+  if (type === 'smogTests') {
+    const result = normalizeRequiredCarsValue(updated.result, 'Result');
+    if (result.error) return { success: false, error: result.error };
+    updated.result = result.value;
+  } else {
+    const dueStatus = updated.dueStatus || 'unknown';
+    if (!['date', 'unknown', 'not-applicable'].includes(dueStatus)) {
+      return { success: false, error: 'Registration due status must be valid' };
+    }
+    const dueDate = normalizeCarsDate(updated.dueDate, 'Registration due date', dueStatus !== 'date');
+    if (dueDate.error) return { success: false, error: dueDate.error };
+    if (dueStatus === 'date' && dueDate.value < date.value) {
+      return { success: false, error: 'Registration due date must be on or after renewal date' };
+    }
+    updated.dueStatus = dueStatus;
+    updated.dueDate = dueStatus === 'date' ? dueDate.value : '';
+  }
+  updated.id = recordId || generateId();
+  if (index === -1) records.push(updated);
+  else records[index] = updated;
+  return saveCarsData(cars);
+}
+
+function deleteCarComplianceRecord(carId, type, recordId) {
+  const cars = getCarsData();
+  const car = cars.vehicles.find(vehicle => vehicle.id === carId);
+  if (!car) return { success: false, error: 'Car not found' };
+  const index = car[type].findIndex(item => item.id === recordId);
+  if (index === -1) return { success: false, error: 'Record not found' };
+  car[type].splice(index, 1);
+  return saveCarsData(cars);
+}
+
 // Get cars data
 function getCarsData() {
   const data = loadHouseData();
@@ -437,6 +516,8 @@ function getCarsData() {
     maintenance: Array.isArray(vehicle.maintenance) ? vehicle.maintenance : [],
     odometerReadings: Array.isArray(vehicle.odometerReadings) ? vehicle.odometerReadings : [],
     insurance: Array.isArray(vehicle.insurance) ? vehicle.insurance : [],
+    smogTests: Array.isArray(vehicle.smogTests) ? vehicle.smogTests : [],
+    registrations: Array.isArray(vehicle.registrations) ? vehicle.registrations : [],
     oilChangeIntervalMiles: Number(vehicle.oilChangeIntervalMiles) > 0
       ? Math.round(Number(vehicle.oilChangeIntervalMiles))
       : 5000
@@ -472,6 +553,8 @@ function addCar(car) {
     maintenance: Array.isArray(car.maintenance) ? car.maintenance : [],
     odometerReadings: Array.isArray(car.odometerReadings) ? car.odometerReadings : [],
     insurance: Array.isArray(car.insurance) ? car.insurance : [],
+    smogTests: [],
+    registrations: [],
     oilChangeIntervalMiles: interval.value
   });
   return saveCarsData(cars);
@@ -513,6 +596,11 @@ function updateCar(id, car) {
         return { success: false, error: interval.error };
       }
       updatedCar.oilChangeIntervalMiles = interval.value;
+    }
+    if ('smogSettings' in car) {
+      const settings = normalizeSmogSettings(car.smogSettings);
+      if (settings.error) return { success: false, error: settings.error };
+      updatedCar.smogSettings = settings.value;
     }
     cars.vehicles[index] = updatedCar;
     if (!Array.isArray(cars.vehicles[index].maintenance)) {
@@ -3563,6 +3651,8 @@ module.exports = {
   addInsurancePolicy,
   updateInsurancePolicy,
   deleteInsurancePolicy,
+  saveCarComplianceRecord,
+  deleteCarComplianceRecord,
   addDevice,
   updateDevice,
   deleteDevice,

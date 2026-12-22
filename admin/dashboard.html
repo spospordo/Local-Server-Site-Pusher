@@ -26900,6 +26900,8 @@
                             <summary style="cursor: pointer; padding: 0.85rem 1rem; font-weight: 600; color: #4a5568;">🛡️ Insurance (${insurancePolicies.length})</summary>
                             <div id="insurance-content-${car.id}" style="padding: 0 1rem 1rem;">Loading insurance policies...</div>
                         </details>
+                        ${renderCarCompliance(car, 'smog')}
+                        ${renderCarCompliance(car, 'registrations')}
                     </div>
                 `;
             }).join('');
@@ -26908,6 +26910,154 @@
                 loadCarOdometerReadings(car.id);
                 loadCarInsurance(car.id);
             });
+        }
+
+        function carDueStatus(date, mode, today = new Date()) {
+            if (mode === 'not-applicable') return 'Not applicable';
+            if (!date) return 'Unknown';
+            const localToday = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
+            const days = (Date.parse(`${date}T00:00:00Z`) - localToday) / 86400000;
+            if (!Number.isFinite(days)) return 'Unknown';
+            if (days < 0) return `Overdue: ${date}`;
+            if (days <= 30) return `Upcoming: ${date}`;
+            return `Scheduled: ${date}`;
+        }
+
+        function getSmogDue(car) {
+            const settings = car.smogSettings || { mode: 'unknown' };
+            if (settings.mode === 'date') return { date: settings.dueDate, basis: 'User-entered due date' };
+            if (settings.mode !== 'interval') return { mode: settings.mode };
+            const last = [...(car.smogTests || [])].sort((a, b) => String(b.date).localeCompare(String(a.date)))[0];
+            const months = Number(settings.intervalMonths);
+            if (!last || !Number.isInteger(months) || months < 1 || months > 1200) {
+                return { basis: 'Estimate requires a test date and configured interval' };
+            }
+            const date = new Date(`${last.date}T00:00:00Z`);
+            if (Number.isNaN(date.getTime())) return { basis: 'Estimate requires a valid test date' };
+            const day = date.getUTCDate();
+            date.setUTCDate(1);
+            date.setUTCMonth(date.getUTCMonth() + months);
+            const lastDay = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
+            date.setUTCDate(Math.min(day, lastDay));
+            if (date.getUTCFullYear() > 9999) return { basis: 'Estimate is outside the supported date range' };
+            return { date: date.toISOString().slice(0, 10), basis: `Estimate: ${months} months after test on ${last.date}` };
+        }
+
+        function renderCarCompliance(car, type) {
+            const smog = type === 'smog';
+            const records = [...(smog ? car.smogTests || [] : car.registrations || [])]
+                .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+            const settings = car.smogSettings || { mode: 'unknown' };
+            const due = smog ? getSmogDue(car) : { date: records[0]?.dueDate, mode: records[0]?.dueStatus };
+            const status = carDueStatus(due.date, due.mode);
+            return `
+                <details id="car-${type}-${car.id}" style="border-top: 1px solid #e2e8f0;">
+                    <summary style="cursor: pointer; padding: 0.85rem 1rem; font-weight: 600; color: ${status.startsWith('Overdue') ? '#b91c1c' : status.startsWith('Upcoming') ? '#a16207' : '#4a5568'};">
+                        ${smog ? 'Smog tests' : 'Registration renewals'} (${records.length}) — ${escapeHtml(status)}${due.basis ? ` (${escapeHtml(due.basis)})` : ''}
+                    </summary>
+                    <div style="padding: 0 1rem 1rem;">
+                        ${smog ? `
+                            <form onsubmit="saveSmogSettings(event, '${car.id}')" style="margin-bottom: 1rem;">
+                                <label for="smog-mode-${car.id}">Smog due date basis</label>
+                                <select id="smog-mode-${car.id}">
+                                    ${[['unknown', 'Unknown'], ['not-applicable', 'Not applicable'], ['date', 'User-entered due date'], ['interval', 'Estimate from last test']].map(([value, label]) => `<option value="${value}" ${settings.mode === value ? 'selected' : ''}>${label}</option>`).join('')}
+                                </select>
+                                <label for="smog-due-${car.id}">User-entered due date</label>
+                                <input type="date" id="smog-due-${car.id}" value="${/^\d{4}-\d{2}-\d{2}$/.test(settings.dueDate || '') ? settings.dueDate : ''}">
+                                <label for="smog-interval-${car.id}">Interval in months (for estimates)</label>
+                                <input type="number" id="smog-interval-${car.id}" min="1" max="1200" step="1" value="${Number(settings.intervalMonths) || ''}">
+                                <button type="submit" class="btn btn-secondary">Save smog due settings</button>
+                            </form>
+                        ` : ''}
+                        ${records.length ? records.map(record => `
+                            <div style="background: #fff; border: 1px solid #e2e8f0; border-radius: 6px; padding: 0.85rem; margin-bottom: 0.65rem;">
+                                <strong>${smog ? 'Test' : 'Renewal'}: ${escapeHtml(record.date || '')}</strong>
+                                <div>${smog ? `Result: ${escapeHtml(record.result || '')}` : `Expiration / next due: ${escapeHtml(carDueStatus(record.dueDate, record.dueStatus))}`}</div>
+                                ${record.notes ? `<div>${escapeHtml(record.notes)}</div>` : ''}
+                                <button class="btn" type="button" onclick="editCarCompliance('${car.id}', '${type}', '${record.id}')">✏️ Edit</button>
+                                <button class="btn btn-danger" type="button" onclick="deleteCarCompliance('${car.id}', '${type}', '${record.id}')">🗑️ Delete</button>
+                            </div>
+                        `).join('') : '<div style="color: #888;">No records yet.</div>'}
+                        <form id="${type}-form-${car.id}" onsubmit="saveCarCompliance(event, '${car.id}', '${type}')" style="margin-top: 0.75rem;">
+                            <input type="hidden" id="${type}-id-${car.id}">
+                            <label for="${type}-date-${car.id}">${smog ? 'Test date' : 'Renewal date'}</label>
+                            <input type="date" id="${type}-date-${car.id}" required>
+                            ${smog ? `
+                                <label for="${type}-result-${car.id}">Result</label>
+                                <input type="text" id="${type}-result-${car.id}" required placeholder="e.g., Pass or fail">
+                            ` : `
+                                <label for="${type}-status-${car.id}">Expiration / next due status</label>
+                                <select id="${type}-status-${car.id}">
+                                    <option value="unknown">Unknown</option>
+                                    <option value="not-applicable">Not applicable</option>
+                                    <option value="date">Date</option>
+                                </select>
+                                <label for="${type}-due-${car.id}">Expiration / next due date (when status is Date)</label>
+                                <input type="date" id="${type}-due-${car.id}">
+                            `}
+                            <label for="${type}-notes-${car.id}">Notes</label>
+                            <textarea id="${type}-notes-${car.id}" rows="2"></textarea>
+                            <button type="submit" class="btn btn-success">Save ${smog ? 'test' : 'renewal'}</button>
+                            <button type="button" class="btn btn-secondary" onclick="document.getElementById('${type}-form-${car.id}').reset(); document.getElementById('${type}-id-${car.id}').value = ''">Cancel edit</button>
+                        </form>
+                    </div>
+                </details>`;
+        }
+
+        async function sendCarCompliance(url, method, data, carId, type) {
+            try {
+                const response = await fetch(url, {
+                    method,
+                    headers: { 'Content-Type': 'application/json' },
+                    ...(data ? { body: JSON.stringify(data) } : {})
+                });
+                const result = await response.json();
+                if (!response.ok || !result.success) throw new Error(result.error || 'Request failed');
+                await loadCars();
+                const details = document.getElementById(`car-${type}-${carId}`);
+                if (details) details.open = true;
+                showAlert('✅ Saved successfully!', 'success', 'carsAlert');
+            } catch (err) {
+                showAlert('Failed to save: ' + err.message, 'error', 'carsAlert');
+            }
+        }
+
+        function saveSmogSettings(event, carId) {
+            event.preventDefault();
+            const mode = document.getElementById(`smog-mode-${carId}`).value;
+            const smogSettings = { mode, dueDate: document.getElementById(`smog-due-${carId}`).value, intervalMonths: document.getElementById(`smog-interval-${carId}`).value };
+            return sendCarCompliance(`/admin/api/house/cars/${carId}`, 'PUT', { smogSettings }, carId, 'smog');
+        }
+
+        function editCarCompliance(carId, type, recordId) {
+            const car = currentCarsData.vehicles.find(item => item.id === carId);
+            const record = (type === 'smog' ? car.smogTests : car.registrations).find(item => item.id === recordId);
+            document.getElementById(`${type}-id-${carId}`).value = record.id;
+            document.getElementById(`${type}-date-${carId}`).value = record.date;
+            document.getElementById(`${type}-notes-${carId}`).value = record.notes || '';
+            if (type === 'smog') document.getElementById(`${type}-result-${carId}`).value = record.result;
+            else {
+                document.getElementById(`${type}-status-${carId}`).value = record.dueStatus || 'unknown';
+                document.getElementById(`${type}-due-${carId}`).value = record.dueDate || '';
+            }
+            document.getElementById(`${type}-date-${carId}`).focus();
+        }
+
+        function saveCarCompliance(event, carId, type) {
+            event.preventDefault();
+            const id = document.getElementById(`${type}-id-${carId}`).value;
+            const record = { date: document.getElementById(`${type}-date-${carId}`).value, notes: document.getElementById(`${type}-notes-${carId}`).value };
+            if (type === 'smog') record.result = document.getElementById(`${type}-result-${carId}`).value;
+            else {
+                record.dueStatus = document.getElementById(`${type}-status-${carId}`).value;
+                record.dueDate = record.dueStatus === 'date' ? document.getElementById(`${type}-due-${carId}`).value : '';
+            }
+            return sendCarCompliance(`/admin/api/house/cars/${carId}/${type}${id ? `/${id}` : ''}`, id ? 'PUT' : 'POST', record, carId, type);
+        }
+
+        function deleteCarCompliance(carId, type, id) {
+            if (!confirm('Delete this record?')) return;
+            return sendCarCompliance(`/admin/api/house/cars/${carId}/${type}/${id}`, 'DELETE', null, carId, type);
         }
 
         function getMileageNumber(value) {

@@ -11362,7 +11362,7 @@ function getHouseCarsErrorStatus(error) {
     return 404;
   }
 
-  if (error.toLowerCase().includes('required')) {
+  if (error.toLowerCase().includes('required') || error.toLowerCase().includes('must be')) {
     return 400;
   }
 
@@ -11546,6 +11546,35 @@ app.delete('/admin/api/house/cars/:carId/insurance/:policyId', requireAuth, (req
     res.status(500).json({ error: 'Failed to delete insurance policy: ' + err.message });
   }
 });
+
+for (const [route, type] of [['smog', 'smogTests'], ['registrations', 'registrations']]) {
+  const base = `/admin/api/house/cars/:carId/${route}`;
+  const respond = (res, result) => {
+    if (result.success) return res.json({ success: true });
+    return res.status(getHouseCarsErrorStatus(result.error)).json({ error: result.error });
+  };
+  app.post(base, requireAuth, (req, res) => {
+    try {
+      respond(res, house.saveCarComplianceRecord(req.params.carId, type, null, req.body));
+    } catch (err) {
+      res.status(500).json({ error: 'Failed to save record: ' + err.message });
+    }
+  });
+  app.put(`${base}/:recordId`, requireAuth, (req, res) => {
+    try {
+      respond(res, house.saveCarComplianceRecord(req.params.carId, type, req.params.recordId, req.body));
+    } catch (err) {
+      res.status(500).json({ error: 'Failed to save record: ' + err.message });
+    }
+  });
+  app.delete(`${base}/:recordId`, requireAuth, (req, res) => {
+    try {
+      respond(res, house.deleteCarComplianceRecord(req.params.carId, type, req.params.recordId));
+    } catch (err) {
+      res.status(500).json({ error: 'Failed to delete record: ' + err.message });
+    }
+  });
+}
 
 // =============================================================================
 // House Lists API

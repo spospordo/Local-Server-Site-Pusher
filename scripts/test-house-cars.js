@@ -258,6 +258,89 @@ function testStaticIntegration() {
   log('✅ dashboard.html includes Cars tab markup and JavaScript hooks');
 }
 
+function testCarComplianceRecords() {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'house-cars-compliance-'));
+  const dataFilePath = path.join(tempDir, 'house-data.json');
+  const legacy = { cars: { vehicles: [
+    { id: 'legacy', make: 'Old', model: 'Car', year: '2000', maintenance: [{ id: 'm', description: 'Oil' }], insurance: [{ id: 'i' }], odometerReadings: [{ id: 'o' }], oilChangeIntervalMiles: 7000 },
+    { id: 'other', make: 'Other', model: 'Car', year: '2001' }
+  ] }, vacation: { travelInfo: 'preserve' } };
+  try {
+    fs.writeFileSync(dataFilePath, JSON.stringify(legacy));
+    house.init({ house: { dataFilePath } });
+    let car = house.getCarsData().vehicles[0];
+    assert.deepStrictEqual(car.smogTests, []);
+    assert.deepStrictEqual(car.registrations, []);
+    assert.deepStrictEqual(car.maintenance, legacy.cars.vehicles[0].maintenance);
+    assert.strictEqual(house.updateCar('legacy', { smogSettings: { mode: 'interval', intervalMonths: 24 } }).success, true);
+    for (const interval of [0, -1, 1.5, 'abc', 1201, '']) {
+      assert.strictEqual(house.updateCar('legacy', { smogSettings: { mode: 'interval', intervalMonths: interval } }).success, false);
+    }
+    assert.strictEqual(house.updateCar('legacy', { smogSettings: { mode: 'date', dueDate: '2026-02-30' } }).success, false);
+    assert.strictEqual(house.updateCar('legacy', { smogSettings: { mode: 'date', dueDate: '2028-02-29' } }).success, true);
+    assert.strictEqual(house.saveCarComplianceRecord('legacy', 'smogTests', null, { date: '2026-02-30', result: 'Pass' }).success, false);
+    assert.strictEqual(house.saveCarComplianceRecord('legacy', 'smogTests', null, { date: '2026-02-28', result: '' }).success, false);
+    assert.strictEqual(house.saveCarComplianceRecord('legacy', 'smogTests', null, { date: '2026-02-28', result: 'Pass', notes: 'Clean' }).success, true);
+    car = house.getCarsData().vehicles[0];
+    const smogId = car.smogTests[0].id;
+    assert.strictEqual(house.saveCarComplianceRecord('legacy', 'smogTests', smogId, { result: 'Fail' }).success, true);
+    assert.strictEqual(house.saveCarComplianceRecord('legacy', 'smogTests', smogId, { date: 'not-a-date' }).success, false);
+    assert.strictEqual(house.saveCarComplianceRecord('legacy', 'registrations', null, { date: '2026-01-01', dueStatus: 'date', dueDate: '2025-12-31' }).success, false);
+    assert.strictEqual(house.saveCarComplianceRecord('legacy', 'registrations', null, { date: '2026-01-01', dueStatus: 'date', dueDate: '2026-02-30' }).success, false);
+    assert.strictEqual(house.saveCarComplianceRecord('legacy', 'registrations', null, { date: '2026-01-01', dueStatus: 'date', dueDate: '2027-01-01', notes: 'Renewed' }).success, true);
+    car = house.getCarsData().vehicles[0];
+    const registrationId = car.registrations[0].id;
+    assert.strictEqual(house.saveCarComplianceRecord('legacy', 'registrations', registrationId, { dueStatus: 'not-applicable' }).success, true);
+    assert.strictEqual(house.saveCarComplianceRecord('other', 'registrations', registrationId, { notes: 'wrong car' }).success, false);
+    house.init({ house: { dataFilePath } });
+    const persisted = house.getCarsData();
+    car = persisted.vehicles[0];
+    assert.strictEqual(car.smogTests[0].result, 'Fail');
+    assert.strictEqual(car.smogTests[0].notes, 'Clean');
+    assert.strictEqual(car.registrations[0].dueStatus, 'not-applicable');
+    assert.strictEqual(car.registrations[0].dueDate, '');
+    assert.deepStrictEqual(car.insurance, legacy.cars.vehicles[0].insurance);
+    assert.deepStrictEqual(car.odometerReadings, legacy.cars.vehicles[0].odometerReadings);
+    assert.strictEqual(car.oilChangeIntervalMiles, 7000);
+    assert.deepStrictEqual(persisted.vehicles[1].smogTests, []);
+    assert.strictEqual(JSON.parse(fs.readFileSync(dataFilePath)).vacation.travelInfo, 'preserve');
+    assert.strictEqual(house.deleteCarComplianceRecord('legacy', 'smogTests', smogId).success, true);
+    assert.strictEqual(house.deleteCarComplianceRecord('legacy', 'registrations', registrationId).success, true);
+    assert.strictEqual(house.deleteCarComplianceRecord('legacy', 'registrations', registrationId).success, false);
+    assert.deepStrictEqual(house.getCarsData().vehicles[0].registrations, []);
+    log('✅ Smog and registration records validate, persist, and preserve legacy vehicle data');
+  } finally {
+    cleanup(tempDir);
+  }
+}
+
+function testCarComplianceDisplay() {
+  const source = fs.readFileSync(path.join(repoRoot, 'admin', 'dashboard.html'), 'utf8');
+  const context = { Date, Number, Math };
+  vm.createContext(context);
+  vm.runInContext(
+    extractFunction(source, 'function carDueStatus\\s*\\([^)]*\\)\\s*') + '\n' +
+    extractFunction(source, 'function getSmogDue\\s*\\([^)]*\\)\\s*'), context
+  );
+  const today = new Date(2026, 0, 15, 23, 59);
+  assert.strictEqual(context.carDueStatus('', 'unknown', today), 'Unknown');
+  assert.strictEqual(context.carDueStatus('', 'not-applicable', today), 'Not applicable');
+  assert.strictEqual(context.carDueStatus('2026-01-14', 'date', today), 'Overdue: 2026-01-14');
+  assert.strictEqual(context.carDueStatus('2026-01-15', 'date', today), 'Upcoming: 2026-01-15');
+  assert.strictEqual(context.carDueStatus('2026-02-14', 'date', today), 'Upcoming: 2026-02-14');
+  assert.strictEqual(context.carDueStatus('2026-02-15', 'date', today), 'Scheduled: 2026-02-15');
+  let due = context.getSmogDue({ smogSettings: { mode: 'interval', intervalMonths: 12 }, smogTests: [{ date: '2024-02-29' }, { date: '2023-01-01' }] });
+  assert.strictEqual(due.date, '2025-02-28');
+  assert(due.basis.includes('Estimate: 12 months after test on 2024-02-29'));
+  due = context.getSmogDue({ smogSettings: { mode: 'interval', intervalMonths: 1 }, smogTests: [{ date: '2024-01-31' }] });
+  assert.strictEqual(due.date, '2024-02-29');
+  assert.strictEqual(context.getSmogDue({ smogSettings: { mode: 'interval', intervalMonths: 12 }, smogTests: [] }).date, undefined);
+  assert.strictEqual(context.getSmogDue({ smogSettings: { mode: 'date', dueDate: '2028-03-01' } }).basis, 'User-entered due date');
+  assert(source.includes("renderCarCompliance(car, 'smog')"));
+  assert(source.includes("renderCarCompliance(car, 'registrations')"));
+  log('✅ Due date calculations and status labels distinguish estimates, unknowns, and overdue dates');
+}
+
 function testInsuranceMileageComplianceMessaging() {
   const dashboardContent = fs.readFileSync(path.join(repoRoot, 'admin', 'dashboard.html'), 'utf8');
   const getMileageNumberFn = extractFunction(dashboardContent, 'function getMileageNumber\\s*\\([^)]*\\)\\s*');
@@ -335,6 +418,8 @@ function testInsuranceMileageComplianceMessaging() {
 try {
   log('Running Cars feature checks...\n');
   testHouseCarsModule();
+  testCarComplianceRecords();
+  testCarComplianceDisplay();
   testStaticIntegration();
   testInsuranceMileageComplianceMessaging();
   log('\n🎉 Cars feature checks passed');
