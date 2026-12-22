@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const vm = require('vm');
+const { JSDOM } = require('jsdom');
 
 const repoRoot = path.join(__dirname, '..');
 const house = require(path.join(repoRoot, 'modules', 'house.js'));
@@ -304,6 +305,29 @@ function testCarComplianceRecords() {
     assert.strictEqual(car.oilChangeIntervalMiles, 7000);
     assert.deepStrictEqual(persisted.vehicles[1].smogTests, []);
     assert.strictEqual(JSON.parse(fs.readFileSync(dataFilePath)).vacation.travelInfo, 'preserve');
+    const server = fs.readFileSync(path.join(repoRoot, 'server.js'), 'utf8');
+    const routeBlock = server.slice(server.indexOf("for (const [route, type] of [['smog'"), server.indexOf('// =============================================================================\n// House Lists API'));
+    const routes = {};
+    const auth = () => {};
+    const app = {};
+    for (const method of ['post', 'put', 'delete']) {
+      app[method] = (route, middleware, handler) => {
+        assert.strictEqual(middleware, auth, `${method} ${route} should require authentication`);
+        routes[`${method} ${route}`] = handler;
+      };
+    }
+    vm.runInNewContext(extractFunction(server, 'function getHouseCarsErrorStatus\\s*\\([^)]*\\)\\s*') + '\n' + routeBlock, { app, house, requireAuth: auth });
+    const invoke = (method, route, params, body) => {
+      const response = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; } };
+      routes[`${method} ${route}`]({ params, body }, response);
+      return response;
+    };
+    const base = '/admin/api/house/cars/:carId/smog';
+    assert.strictEqual(invoke('post', base, { carId: 'legacy' }, { date: 'bad', result: 'Pass' }).statusCode, 400);
+    assert.strictEqual(invoke('post', base, { carId: 'missing' }, { date: '2026-01-01', result: 'Pass' }).statusCode, 404);
+    assert.strictEqual(invoke('put', `${base}/:recordId`, { carId: 'legacy', recordId: smogId }, { result: 'Pass' }).body.success, true);
+    assert(routes['post /admin/api/house/cars/:carId/registrations']);
+    assert(routes['delete /admin/api/house/cars/:carId/registrations/:recordId']);
     assert.strictEqual(house.deleteCarComplianceRecord('legacy', 'smogTests', smogId).success, true);
     assert.strictEqual(house.deleteCarComplianceRecord('legacy', 'registrations', registrationId).success, true);
     assert.strictEqual(house.deleteCarComplianceRecord('legacy', 'registrations', registrationId).success, false);
@@ -338,6 +362,35 @@ function testCarComplianceDisplay() {
   assert.strictEqual(context.getSmogDue({ smogSettings: { mode: 'date', dueDate: '2028-03-01' } }).basis, 'User-entered due date');
   assert(source.includes("renderCarCompliance(car, 'smog')"));
   assert(source.includes("renderCarCompliance(car, 'registrations')"));
+  const dom = new JSDOM('<div id="cars"></div>');
+  const ui = {
+    Date, Number, Math, document: dom.window.document,
+    escapeHtml: value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
+    currentCarsData: { vehicles: [{
+      id: 'car1', smogSettings: { mode: 'interval', intervalMonths: 12 },
+      smogTests: [{ id: 'test1', date: '2024-02-29', result: 'Pass', notes: 'Clean' }],
+      registrations: [{ id: 'reg1', date: '2026-01-01', dueStatus: 'not-applicable', notes: 'Exempt' }]
+    }] },
+    sendCarCompliance: (...args) => { ui.sent = args; }
+  };
+  vm.createContext(ui);
+  for (const name of ['carDueStatus', 'getSmogDue', 'renderCarCompliance', 'editCarCompliance', 'saveCarCompliance', 'saveSmogSettings']) {
+    vm.runInContext(extractFunction(source, `function ${name}\\s*\\([^)]*\\)\\s*`), ui);
+  }
+  const vehicle = ui.currentCarsData.vehicles[0];
+  dom.window.document.getElementById('cars').innerHTML = ui.renderCarCompliance(vehicle, 'smog') + ui.renderCarCompliance(vehicle, 'registrations');
+  assert(dom.window.document.getElementById('car-smog-car1').textContent.includes('Estimate: 12 months after test on 2024-02-29'));
+  assert(dom.window.document.getElementById('car-registrations-car1').textContent.includes('Not applicable'));
+  ui.editCarCompliance('car1', 'registrations', 'reg1');
+  assert.strictEqual(dom.window.document.getElementById('registrations-notes-car1').value, 'Exempt');
+  dom.window.document.getElementById('registrations-status-car1').value = 'date';
+  dom.window.document.getElementById('registrations-due-car1').value = '2027-01-01';
+  ui.saveCarCompliance({ preventDefault() {} }, 'car1', 'registrations');
+  assert.strictEqual(ui.sent[0], '/admin/api/house/cars/car1/registrations/reg1');
+  assert.strictEqual(ui.sent[1], 'PUT');
+  assert.strictEqual(ui.sent[2].dueDate, '2027-01-01');
+  ui.saveSmogSettings({ preventDefault() {} }, 'car1');
+  assert.strictEqual(ui.sent[2].smogSettings.intervalMonths, '12');
   log('✅ Due date calculations and status labels distinguish estimates, unknowns, and overdue dates');
 }
 
