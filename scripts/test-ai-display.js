@@ -405,6 +405,13 @@ async function main() {
       assert(agentItem.createdAt);
       assert.strictEqual(Date.parse(agentItem.expiresAt) - Date.parse(agentItem.createdAt), 60000);
       assert.notStrictEqual((await request('GET', '/api/smart-mirror/ai-display/version')).body.version, agentVersion);
+      const oversizedWarning = await call({ ...publishArgs, action: 'update', id: agentResult.data.id,
+        content: `<p class="${'x'.repeat(17000)}">Agent</p>` });
+      const fittedResult = JSON.parse(oversizedWarning.body.result.content[0].text).result;
+      assert(fittedResult.ok);
+      assert.strictEqual(fittedResult.data.id, agentResult.data.id);
+      assert(fittedResult.data.warnings[0].length < 17000);
+      assert(fittedResult.truncated);
       const large = await call({ ...publishArgs, type: 'image', content: 'data:image/png;base64,' + 'A'.repeat(120000) });
       assert.strictEqual(large.status, 200);
       assert.strictEqual(large.body.result.isError, true);

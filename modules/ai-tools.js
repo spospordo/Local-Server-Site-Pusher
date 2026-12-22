@@ -591,7 +591,7 @@ function createToolRegistry(deps) {
         redactedFields: redactedPaths.slice(0, 20),
         truncated: fitted.truncatedPaths.length > 0 || undefined,
         truncatedFields: fitted.truncatedPaths.length ? fitted.truncatedPaths : undefined,
-        truncationNote: fitted.truncatedPaths.length ? `Result exceeded ${limits.maxResultChars} characters; arrays were shortened. Use filters/pagination for the rest.` : undefined,
+        truncationNote: fitted.truncatedPaths.length ? `Result exceeded ${limits.maxResultChars} characters; arrays or fields were shortened. Use filters/pagination for the rest.` : undefined,
         data: fitted.value.data,
         durationMs: Date.now() - started
       };
@@ -691,6 +691,48 @@ function fitToSize(value, maxChars) {
   }
   // Still too large (e.g. one huge string): fall back to a clipped preview
   if (JSON.stringify(current).length > maxChars) {
+    current = JSON.parse(JSON.stringify(current));
+    const findLargestString = value => {
+      let largest = null;
+      const walk = (item, path, parent, key) => {
+        if (typeof item === 'string') {
+          if (item.length && (!largest || item.length > largest.value.length)) {
+            largest = { value: item, path, parent, key };
+          }
+        } else if (item && typeof item === 'object') {
+          for (const [childKey, child] of Object.entries(item)) {
+            walk(child, Array.isArray(item) ? `${path}[${childKey}]` : path ? `${path}.${childKey}` : childKey, item, childKey);
+          }
+        }
+      };
+      walk(value, '', null, null);
+      return largest;
+    };
+    while (JSON.stringify(current).length > maxChars) {
+      const largest = findLargestString(current);
+      if (!largest) break;
+      const setValue = value => {
+        if (largest.parent) largest.parent[largest.key] = value;
+        else current = value;
+      };
+      let low = 0;
+      let high = largest.value.length;
+      let best;
+      while (low <= high) {
+        const middle = Math.floor((low + high) / 2);
+        const shortened = largest.value.slice(0, middle) + (middle < largest.value.length ? '…' : '');
+        setValue(shortened);
+        if (JSON.stringify(current).length <= maxChars) {
+          best = shortened;
+          low = middle + 1;
+        } else {
+          high = middle - 1;
+        }
+      }
+      setValue(best === undefined ? '' : best);
+      if (!truncatedPaths.includes(largest.path)) truncatedPaths.push(largest.path || '(result)');
+    }
+    if (JSON.stringify(current).length <= maxChars) return { value: current, truncatedPaths };
     return { value: { data: { _preview: JSON.stringify(current).slice(0, maxChars - 200) } }, truncatedPaths: ['(entire result)'] };
   }
   return { value: current, truncatedPaths };
