@@ -62,9 +62,19 @@ also lists items with sandboxed previews and controls to remove individual items
   with a permitted TTL of 60 seconds to 24 hours. Successful HTML publishes and image validation attempts share a
   limit of 20 per minute.
 * HTML is validated server-side against an allow-list of basic text, headings, lists, quotations, code and tables.
-  Attributes, styles, links, images, scripts, forms, frames, objects and other unsupported markup are rejected. Each
-  item is displayed in a sandboxed iframe with no script or same-origin permissions and a restrictive Content Security
-  Policy.
+  The only allowed attribute is `class`; class names are `card` (rounded panel), `row` (wrapping row), `col` (stack),
+  `grid-2` (two columns), `center` (centered), `title` (large heading), `subtitle` (smaller heading), `big` (very
+  large text), `small` (small text), `muted` (dim text), `mono` (monospace), `badge` (pill), `icon` (large symbol),
+  and `accent-blue`, `accent-green`, `accent-amber`, `accent-red`, `accent-purple` (colored card border or text).
+  Unknown classes are removed with a warning. Style attributes, `<style>` tags, links, images, scripts, forms, frames,
+  objects and other unsupported markup are rejected. For example:
+
+  ```html
+  <div class="card accent-amber"><div class="row"><span class="icon">☀️</span><div class="col"><h2 class="title">Sunny, 72°</h2><p class="muted">Light wind · sunset 4:48 PM</p></div></div></div>
+  ```
+
+  Each item is displayed in a sandboxed iframe with no script or same-origin permissions and a restrictive Content
+  Security Policy.
 * Images must be base64 data references for PNG, JPEG or WebP, not URLs or local paths. Inputs and normalized PNGs
   are limited to 512,000 bytes, 2,048 pixels per dimension and 4 million pixels total. SVG and animated images are
   not supported. Validated images use server-generated names in an application-owned directory.

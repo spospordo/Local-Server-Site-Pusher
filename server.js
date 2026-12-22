@@ -32,7 +32,7 @@ const { createToolRegistry, DOMAINS: AI_DOMAINS } = require('./modules/ai-tools'
 const { createAssistant, normalizeDataAccess } = require('./modules/ai-assistant');
 const { createAgentAccessStore } = require('./modules/ai-agent-access');
 const { createMcpRouter, createMcpGuard } = require('./modules/ai-mcp');
-const { createAiDisplay } = require('./modules/ai-display');
+const { createAiDisplay, THEME_CSS } = require('./modules/ai-display');
 
 const app = express();
 const trustProxy = Number.parseInt(process.env.TRUST_PROXY || '0', 10);
@@ -8120,7 +8120,7 @@ app.post('/admin/api/ollama/chat', requireAuth, (req, res, next) => {
 });
 
 app.get('/admin/api/ai-display', requireAuth, (req, res) => {
-  try { res.set('Cache-Control', 'no-store'); res.json({ success: true, items: aiDisplay.list() }); }
+  try { res.set('Cache-Control', 'no-store'); res.json({ success: true, items: aiDisplay.list(), themeCss: THEME_CSS }); }
   catch (_) { res.status(500).json({ success: false, error: 'Failed to list AI Display items' }); }
 });
 app.delete('/admin/api/ai-display/:id', requireAuth, requireAdminCsrf, (req, res) => {
@@ -9877,7 +9877,7 @@ app.get('/api/smart-mirror/smart-widget', async (req, res) => {
           case 'aiDisplay': {
             if (aiDisplay.enabled() && !activeSubWidgets.some(widget => widget.type === 'aiDisplay')) {
               const items = aiDisplay.list();
-              if (items.length) subWidgetData = { type: 'aiDisplay', items,
+              if (items.length) subWidgetData = { type: 'aiDisplay', items, themeCss: THEME_CSS,
                 priority: subWidget.priority, cycleTime: subWidget.cycleTime || 10 };
             }
             break;

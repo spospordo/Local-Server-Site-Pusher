@@ -71,21 +71,26 @@ async function main() {
     w.eval('var aiDisplayExpiryTimer = null, aiDisplayExpiryDeadline = Infinity;' +
         extract(mirror, 'function scheduleAiDisplayExpiry(deadline)', '// Render rain forecast sub-widget'));
     const future = new Date(Date.now() + 100).toISOString();
+    const themeCss = '.card{font-size:2rem}';
     const result = w.renderAiDisplay([
         { title: '<img src=x>', type: 'html', content: '<p>Hello</p><script>parent.hacked=1</script>', expiresAt: future },
         { title: 'Image', type: 'image', content: 'data:image/png;base64,AAAA', expiresAt: future },
         { title: 'Old', type: 'html', content: '<b>old</b>', expiresAt: '2000-01-01T00:00:00Z' }
-    ]);
+    ], themeCss);
     w.document.body.appendChild(result);
     assert.strictEqual(result.querySelectorAll('iframe').length, 2);
     assert.strictEqual(result.firstChild.firstChild.textContent, '<img src=x>');
     assert.strictEqual(result.querySelectorAll('img').length, 0);
     for (const frame of result.querySelectorAll('iframe')) {
         assert.strictEqual(frame.getAttribute('sandbox'), '');
-        assert(frame.srcdoc.includes("default-src 'none'; img-src data:; style-src 'unsafe-inline'"));
+        assert(frame.srcdoc.includes("default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"));
+        assert(frame.srcdoc.includes(themeCss));
     }
     assert(result.querySelectorAll('iframe')[1].srcdoc.includes('data:image/png;base64,AAAA'));
     assert.strictEqual(w.hacked, undefined);
+    const unthemed = w.renderAiDisplay([{ title: 'No theme', type: 'html', content: '<p>x</p>' }]);
+    assert(!unthemed.querySelector('iframe').srcdoc.includes(themeCss));
+    assert(unthemed.querySelector('iframe').srcdoc.includes('<style>html,body{margin:0;color:white;font-family:sans-serif}img{max-width:100%}</style>'));
     await new Promise(resolve => setTimeout(resolve, 150));
     assert.strictEqual(result.children.length, 0);
 
@@ -193,11 +198,12 @@ async function main() {
     let calls = [];
     a.confirm = () => true;
     a.aiAgentGetCsrfToken = async () => 'token';
+    const adminThemeCss = '.card{font-size:2rem}';
     a.fetch = async (url, opts = {}) => {
         calls.push({ url, opts });
         return { ok: true, json: async () => opts.method === 'DELETE'
             ? { success: true }
-            : { success: true, items: [{ id: 'a/b', title: '<b>title</b>', type: 'html', content: '<p>safe</p>',
+            : { success: true, themeCss: adminThemeCss, items: [{ id: 'a/b', title: '<b>title</b>', type: 'html', content: '<p class="card">safe</p>',
                 source: 'agent', createdAt: '2026-09-01T12:00:00.000Z', updatedAt: '2026-09-01T12:00:00.000Z', updatedBy: 'agent' }] } };
     };
     await a.loadAiDisplayItems();
@@ -205,7 +211,8 @@ async function main() {
     assert(a.document.getElementById('aiDisplayItems').textContent.includes('Source: agent (shared token)'));
     assert(a.document.getElementById('aiDisplayItems').textContent.includes('Created: 2026-09-01T12:00:00.000Z'));
     assert.strictEqual(a.document.querySelector('iframe').getAttribute('sandbox'), '');
-    assert(a.document.querySelector('iframe').srcdoc.includes("default-src 'none'"));
+    assert(a.document.querySelector('iframe').srcdoc.includes("default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"));
+    assert(a.document.querySelector('iframe').srcdoc.includes(adminThemeCss));
     await a.deleteAiDisplayItem('a/b');
     await a.deleteAiDisplayItem();
     const deletes = calls.filter(call => call.opts.method === 'DELETE');
