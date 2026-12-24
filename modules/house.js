@@ -872,9 +872,13 @@ function addInsurancePolicy(carId, policy) {
     if (policy.changeType === 'renewal' && (termMonths.value === null || new Date(startDate.value).getTime() <= sourceEnd)) {
       return { success: false, error: 'Renewal must have a positive term and start after the previous period' };
     }
-    if (policy.changeType === 'update' &&
-        (new Date(startDate.value).getTime() <= sourceStart || new Date(startDate.value).getTime() > sourceEnd || new Date(endDate.value).getTime() !== sourceEnd)) {
-      return { success: false, error: 'Update must start within the existing period and retain its end date' };
+    if (policy.changeType === 'update') {
+      if (new Date(startDate.value).getTime() <= sourceStart ||
+          new Date(startDate.value).getTime() > sourceEnd ||
+          endDate.value.slice(0, 10) !== new Date(sourceEnd).toISOString().slice(0, 10)) {
+        return { success: false, error: 'Update must start within the existing period and retain its end date' };
+      }
+      endDate.value = new Date(sourceEnd).toISOString();
     }
   } else if (policy.changeType || policy.sourcePeriodId) {
     return { success: false, error: 'Insurance policy not found' };
