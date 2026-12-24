@@ -1050,6 +1050,9 @@ function deleteInsurancePolicy(carId, policyId) {
   }
 
   const period = car.insurance.find(item => item.id === policyId);
+  if (period && cars.vehicles.some(vehicle => vehicle.insurance.some(item => item.previousPeriodId === policyId))) {
+    return { success: false, error: 'Delete later linked periods first' };
+  }
   if (period) {
     for (const vehicle of cars.vehicles) {
       if ((period.coveredVehicleIds || [carId]).includes(vehicle.id)) {
