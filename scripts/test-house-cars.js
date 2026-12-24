@@ -216,11 +216,11 @@ function testInsurancePeriods() {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'house-insurance-test-'));
   try {
     house.init({ house: { dataFilePath: path.join(tempDir, 'house.json') } });
-    for (const model of ['One', 'Two', 'Three']) {
+    for (const model of ['One', 'Two', 'Three', 'Four']) {
       assert(house.addCar({ make: 'Test', model, year: '2020' }).success);
     }
     let cars = house.getCarsData().vehicles;
-    const [one, two, three] = cars.map(car => car.id);
+    const [one, two, three, four] = cars.map(car => car.id);
     const initial = {
       provider: 'Provider', policyNumber: 'P1', startDate: '2026-01-01',
       endDate: '2026-12-31', annualMileageAllowance: 12000, monthlyPremium: 100, notes: 'Original'
@@ -296,6 +296,18 @@ function testInsurancePeriods() {
     assert.strictEqual(house.addInsurancePolicy(two, { ...initial, termMonths: 0 }).success, false);
     assert.strictEqual(house.addInsurancePolicy(two, { ...initial, monthlyPremium: -1 }).success, false);
     assert.strictEqual(house.addInsurancePolicy(two, { ...initial, annualMileageAllowance: 0 }).success, false);
+    const timestampedPolicy = {
+      ...initial, startDate: '2026-01-01T12:00:00Z', coveredVehicleIds: [four]
+    };
+    assert(house.addInsurancePolicy(four, timestampedPolicy).success);
+    const timestampedSource = house.getCarsData().vehicles.find(car => car.id === four).insurance[0];
+    assert.strictEqual(house.addInsurancePolicy(four, {
+      ...timestampedPolicy, sourcePeriodId: timestampedSource.id, changeType: 'update',
+      startDate: '2026-01-02', coveredVehicleIds: [four]
+    }).success, false, 'dated update must not create a preceding period ending before its start');
+    const unchangedTimestampedSource = house.getCarsData().vehicles.find(car => car.id === four).insurance;
+    assert.strictEqual(unchangedTimestampedSource.length, 1, 'rejected update must not store a partial period');
+    assert.strictEqual(unchangedTimestampedSource[0].endDate, timestampedSource.endDate);
     assert(house.deleteCar(three).success);
     assert(house.updateInsurancePolicy(two, updated.id, { notes: 'Retained deleted-car coverage' }).success);
     cars = house.getCarsData().vehicles;

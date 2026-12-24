@@ -860,6 +860,7 @@ function addInsurancePolicy(carId, policy) {
   }
 
   let source;
+  let updatePreviousEnd;
   if (policy.sourcePeriodId) {
     source = car.insurance.find(item => item.id === policy.sourcePeriodId);
     if (!source) return { success: false, error: 'Insurance policy not found' };
@@ -879,8 +880,11 @@ function addInsurancePolicy(carId, policy) {
       return { success: false, error: 'Renewal must have a positive term and start after the previous period' };
     }
     if (policy.changeType === 'update') {
+      updatePreviousEnd = new Date(startDate.value);
+      updatePreviousEnd.setUTCDate(updatePreviousEnd.getUTCDate() - 1);
       if (new Date(startDate.value).getTime() <= sourceStart ||
           new Date(startDate.value).getTime() > sourceEnd ||
+          updatePreviousEnd.getTime() < sourceStart ||
           endDate.value.slice(0, 10) !== new Date(sourceEnd).toISOString().slice(0, 10)) {
         return { success: false, error: 'Update must start within the existing period and retain its end date' };
       }
@@ -908,10 +912,8 @@ function addInsurancePolicy(carId, policy) {
   };
 
   if (source && policy.changeType === 'update') {
-    const previousEnd = new Date(startDate.value);
-    previousEnd.setUTCDate(previousEnd.getUTCDate() - 1);
     const oldCoverage = source.coveredVehicleIds || [carId];
-    const previousEndIso = previousEnd.toISOString();
+    const previousEndIso = updatePreviousEnd.toISOString();
     storeInsurancePeriod(cars, {
       ...source, endDate: previousEndIso,
       termMonths: calculateInsuranceTermMonths(source.startDate, previousEndIso) || null,
