@@ -27104,9 +27104,10 @@
                 return null;
             }
 
-            let months = (endDate.getFullYear() - startDate.getFullYear()) * 12
-                + (endDate.getMonth() - startDate.getMonth());
-            if (endDate.getDate() < startDate.getDate()) {
+            endDate.setUTCDate(endDate.getUTCDate() + 1);
+            let months = (endDate.getUTCFullYear() - startDate.getUTCFullYear()) * 12
+                + (endDate.getUTCMonth() - startDate.getUTCMonth());
+            if (endDate.getUTCDate() < startDate.getUTCDate()) {
                 months -= 1;
             }
             return Math.max(0, months);
@@ -27984,7 +27985,7 @@
                             <tbody>
                                 ${policies.map(policy => {
                                     const status = getInsurancePolicyStatus(policy);
-                                    const termMonths = Number(policy.termMonths);
+                                    const termMonths = policy.termMonths == null ? NaN : Number(policy.termMonths);
                                     const annualMiles = Number(policy.annualMileageAllowance);
                                     return `
                                         <tr>
@@ -27998,7 +27999,7 @@
                                             <td style="padding: 0.4rem 0.45rem; border-top: 1px solid #e2e8f0;">${escapeHtml((policy.coveredVehicleIds || [car.id]).map(id => {
                                                 const vehicle = currentCarsData.vehicles.find(item => item.id === id);
                                                 return vehicle ? `${vehicle.year || ''} ${vehicle.make || ''} ${vehicle.model || ''}`.trim() : 'Removed car';
-                                            }).join(', '))}<br>${escapeHtml(policy.notes || '')}<br>${escapeHtml(policy.changeType || 'original')}</td>
+                                            }).join(', '))}<br>${escapeHtml(policy.notes || '')}<br>${escapeHtml(policy.changeType || 'original')} · Period ${escapeHtml(policy.id)}${policy.previousPeriodId ? ` · Follows ${escapeHtml(policy.previousPeriodId)}` : ''}</td>
                                             <td style="padding: 0.4rem 0.45rem; border-top: 1px solid #e2e8f0;"><span style="display: inline-block; border-radius: 10px; padding: 0.15rem 0.55rem; font-size: 0.78rem; color: #fff; background: ${status.color};">${status.icon} ${status.label}</span></td>
                                             <td style="padding: 0.4rem 0.45rem; border-top: 1px solid #e2e8f0; text-align: right;">
                                                 <button class="btn" onclick="showInsurancePeriodForm('${car.id}', '${policy.id}', 'renewal')">Extend / Renew</button>

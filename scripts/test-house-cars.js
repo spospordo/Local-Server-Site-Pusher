@@ -250,12 +250,20 @@ function testInsurancePeriods() {
     cars = house.getCarsData().vehicles;
     const previous = cars[0].insurance.find(p => p.id === renewal.id);
     assert.strictEqual(previous.endDate.slice(0, 10), '2027-06-30');
+    assert.strictEqual(previous.termMonths, 6);
     assert.strictEqual(previous.annualMileageAllowance, 12000);
     assert.deepStrictEqual(cars[1].insurance.find(p => p.id === renewal.id), previous);
     const updated = cars[2].insurance[0];
     assert.strictEqual(updated.annualMileageAllowance, 9000);
     assert.deepStrictEqual(cars[1].insurance.find(p => p.id === updated.id), updated);
     assert(!cars[0].insurance.some(p => p.id === updated.id));
+    assert.strictEqual(house.updateInsurancePolicy(two, renewal.id, { endDate: '2027-07-01' }).success, false);
+    assert.strictEqual(house.updateInsurancePolicy(two, updated.id, { startDate: '2027-07-02' }).success, false);
+    assert.strictEqual(house.updateInsurancePolicy(one, original.id, { endDate: '2027-01-01' }).success, false);
+    assert.strictEqual(house.addInsurancePolicy(one, {
+      ...initial, sourcePeriodId: original.id, changeType: 'renewal',
+      startDate: '2028-01-01', endDate: '2028-12-31', termMonths: 12
+    }).success, false);
     assert.strictEqual(house.addInsurancePolicy(two, { ...initial, coveredVehicleIds: [] }).success, false);
     assert.strictEqual(house.addInsurancePolicy(two, { ...initial, coveredVehicleIds: ['missing'] }).success, false);
     assert.strictEqual(house.addInsurancePolicy(two, { ...initial, startDate: '2026-02-30' }).success, false);

@@ -414,6 +414,7 @@ function calculateInsuranceTermMonths(startIso, endIso) {
     return null;
   }
 
+  end.setUTCDate(end.getUTCDate() + 1);
   let months = (end.getUTCFullYear() - start.getUTCFullYear()) * 12
     + (end.getUTCMonth() - start.getUTCMonth());
 
@@ -807,7 +808,7 @@ function insuranceCoverage(cars, carId, value) {
   const ids = value === undefined ? [carId] : value;
   if (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length ||
       ids.some(id => typeof id !== 'string' || !cars.vehicles.some(car => car.id === id))) {
-    return { error: 'Select one or more existing cars' };
+    return { error: 'Coverage must include one or more distinct existing cars' };
   }
   return { value: ids };
 }
@@ -861,12 +862,12 @@ function addInsurancePolicy(carId, policy) {
   if (policy.sourcePeriodId) {
     source = car.insurance.find(item => item.id === policy.sourcePeriodId);
     if (!source) return { success: false, error: 'Insurance policy not found' };
-    if (!['renewal', 'update'].includes(policy.changeType)) return { success: false, error: 'Invalid policy change type' };
+    if (!['renewal', 'update'].includes(policy.changeType)) return { success: false, error: 'Policy change type must be renewal or update' };
     const sourceStart = new Date(source.startDate).getTime();
     const sourceEnd = new Date(source.endDate).getTime();
-    if (!Number.isFinite(sourceStart) || !Number.isFinite(sourceEnd)) return { success: false, error: 'Correct the existing period dates first' };
+    if (!Number.isFinite(sourceStart) || !Number.isFinite(sourceEnd)) return { success: false, error: 'Existing period dates must be corrected first' };
     if (cars.vehicles.some(vehicle => vehicle.insurance.some(item => item.previousPeriodId === source.id))) {
-      return { success: false, error: 'Create changes from the latest linked period' };
+      return { success: false, error: 'Changes must be made from the latest linked period' };
     }
     if (policy.changeType === 'renewal' && (termMonths.value === null || new Date(startDate.value).getTime() <= sourceEnd)) {
       return { success: false, error: 'Renewal must have a positive term and start after the previous period' };
@@ -886,7 +887,7 @@ function addInsurancePolicy(carId, policy) {
     startDate: startDate.value,
     endDate: endDate.value,
     monthlyPremium: monthlyPremium.value,
-    termMonths: termMonths.value ?? calculateInsuranceTermMonths(startDate.value, endDate.value),
+    termMonths: termMonths.value ?? (calculateInsuranceTermMonths(startDate.value, endDate.value) || null),
     annualMileageAllowance: annualMileageAllowance.value,
     notes: normalizeOptionalCarsValue(policy.notes),
     coveredVehicleIds: coverage.value,
@@ -900,7 +901,12 @@ function addInsurancePolicy(carId, policy) {
     const previousEnd = new Date(startDate.value);
     previousEnd.setUTCDate(previousEnd.getUTCDate() - 1);
     const oldCoverage = source.coveredVehicleIds || [carId];
-    storeInsurancePeriod(cars, { ...source, endDate: previousEnd.toISOString(), coveredVehicleIds: oldCoverage }, oldCoverage);
+    const previousEndIso = previousEnd.toISOString();
+    storeInsurancePeriod(cars, {
+      ...source, endDate: previousEndIso,
+      termMonths: calculateInsuranceTermMonths(source.startDate, previousEndIso) || null,
+      coveredVehicleIds: oldCoverage
+    }, oldCoverage);
   }
   storeInsurancePeriod(cars, period);
 
@@ -989,6 +995,18 @@ function updateInsurancePolicy(carId, policyId, policy) {
   if (new Date(updatedPolicy.endDate).getTime() < new Date(updatedPolicy.startDate).getTime()) {
     return { success: false, error: 'End date must be on or after start date' };
   }
+  const allPeriods = cars.vehicles.flatMap(vehicle => vehicle.insurance);
+  const previous = updatedPolicy.previousPeriodId && allPeriods.find(item => item.id === updatedPolicy.previousPeriodId);
+  const next = allPeriods.find(item => item.previousPeriodId === policyId);
+  const day = 24 * 60 * 60 * 1000;
+  const start = new Date(updatedPolicy.startDate).getTime();
+  const end = new Date(updatedPolicy.endDate).getTime();
+  if ((previous && (start <= new Date(previous.endDate).getTime() ||
+      (updatedPolicy.changeType === 'update' && start !== new Date(previous.endDate).getTime() + day))) ||
+      (next && (end >= new Date(next.startDate).getTime() ||
+      (next.changeType === 'update' && end + day !== new Date(next.startDate).getTime())))) {
+    return { success: false, error: 'Dates must not overlap linked periods and updates must remain contiguous' };
+  }
   const annualMileageValue = Number(updatedPolicy.annualMileageAllowance);
   if (!Number.isFinite(annualMileageValue) || annualMileageValue <= 0) {
     return { success: false, error: 'Annual mileage allowance is required' };
@@ -999,7 +1017,7 @@ function updateInsurancePolicy(carId, policyId, policy) {
     && updatedPolicy.termMonths !== undefined
     && updatedPolicy.termMonths !== '';
   if (!hasManualTermMonths) {
-    updatedPolicy.termMonths = calculateInsuranceTermMonths(updatedPolicy.startDate, updatedPolicy.endDate);
+    updatedPolicy.termMonths = calculateInsuranceTermMonths(updatedPolicy.startDate, updatedPolicy.endDate) || null;
   } else {
     updatedPolicy.termMonths = Math.round(Number(updatedPolicy.termMonths));
   }
