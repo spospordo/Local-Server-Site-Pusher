@@ -239,6 +239,17 @@ function testInsurancePeriods() {
     const renewal = cars[1].insurance[0];
     assert.deepStrictEqual(cars[0].insurance.find(p => p.id === renewal.id), renewal);
     assert.strictEqual(renewal.previousPeriodId, original.id);
+    assert(house.addInsurancePolicy(one, {
+      ...original, sourcePeriodId: original.id, changeType: 'update',
+      startDate: '2026-07-01', endDate: '2026-12-31', termMonths: 6,
+      monthlyPremium: 115, coveredVehicleIds: [one, two]
+    }).success, 'a current period should be updateable before its scheduled renewal');
+    cars = house.getCarsData().vehicles;
+    const currentUpdate = cars[0].insurance.find(p => p.previousPeriodId === original.id);
+    const scheduledRenewal = cars[0].insurance.find(p => p.id === renewal.id);
+    assert.strictEqual(cars[0].insurance.find(p => p.id === original.id).endDate.slice(0, 10), '2026-06-30');
+    assert.strictEqual(scheduledRenewal.previousPeriodId, currentUpdate.id);
+    assert.strictEqual(cars[1].insurance.find(p => p.id === scheduledRenewal.id).previousPeriodId, currentUpdate.id);
     assert(house.updateInsurancePolicy(two, renewal.id, { notes: 'Corrected' }).success);
     cars = house.getCarsData().vehicles;
     assert.strictEqual(cars[0].insurance.find(p => p.id === renewal.id).notes, 'Corrected');
@@ -257,8 +268,23 @@ function testInsurancePeriods() {
     assert.strictEqual(updated.annualMileageAllowance, 9000);
     assert.deepStrictEqual(cars[1].insurance.find(p => p.id === updated.id), updated);
     assert(!cars[0].insurance.some(p => p.id === updated.id));
-    assert.strictEqual(house.updateInsurancePolicy(two, renewal.id, { endDate: '2027-07-01' }).success, false);
-    assert.strictEqual(house.updateInsurancePolicy(two, updated.id, { startDate: '2027-07-02' }).success, false);
+    assert(house.updateInsurancePolicy(two, renewal.id, { endDate: '2027-07-01' }).success);
+    cars = house.getCarsData().vehicles;
+    assert.strictEqual(cars[2].insurance.find(p => p.id === updated.id).startDate.slice(0, 10), '2027-07-02');
+    assert.strictEqual(cars[1].insurance.find(p => p.id === renewal.id).termMonths, 6);
+    assert(house.updateInsurancePolicy(two, updated.id, { startDate: '2027-07-02' }).success);
+    cars = house.getCarsData().vehicles;
+    assert.strictEqual(cars[1].insurance.find(p => p.id === renewal.id).endDate.slice(0, 10), '2027-07-01');
+    assert.strictEqual(cars[0].insurance.find(p => p.id === renewal.id).endDate.slice(0, 10), '2027-07-01');
+    assert(house.updateInsurancePolicy(two, updated.id, { startDate: '2027-07-01' }).success);
+    cars = house.getCarsData().vehicles;
+    assert.strictEqual(cars[1].insurance.find(p => p.id === renewal.id).endDate.slice(0, 10), '2027-06-30');
+    assert(house.updateInsurancePolicy(two, renewal.id, { endDate: '2027-06-29' }).success);
+    cars = house.getCarsData().vehicles;
+    assert.strictEqual(cars[2].insurance.find(p => p.id === updated.id).startDate.slice(0, 10), '2027-06-30');
+    assert(house.updateInsurancePolicy(two, renewal.id, { endDate: '2027-06-30' }).success);
+    cars = house.getCarsData().vehicles;
+    assert.strictEqual(cars[2].insurance.find(p => p.id === updated.id).startDate.slice(0, 10), '2027-07-01');
     assert.strictEqual(house.updateInsurancePolicy(one, original.id, { endDate: '2027-01-01' }).success, false);
     assert.strictEqual(house.addInsurancePolicy(one, {
       ...initial, sourcePeriodId: original.id, changeType: 'renewal',
@@ -270,7 +296,11 @@ function testInsurancePeriods() {
     assert.strictEqual(house.addInsurancePolicy(two, { ...initial, termMonths: 0 }).success, false);
     assert.strictEqual(house.addInsurancePolicy(two, { ...initial, monthlyPremium: -1 }).success, false);
     assert.strictEqual(house.addInsurancePolicy(two, { ...initial, annualMileageAllowance: 0 }).success, false);
-    assert(house.deleteInsurancePolicy(three, updated.id).success);
+    assert(house.deleteCar(three).success);
+    assert(house.updateInsurancePolicy(two, updated.id, { notes: 'Retained deleted-car coverage' }).success);
+    cars = house.getCarsData().vehicles;
+    assert(cars[1].insurance.find(p => p.id === updated.id).coveredVehicleIds.includes(three));
+    assert(house.deleteInsurancePolicy(two, updated.id).success);
     assert(!house.getCarsData().vehicles[1].insurance.some(p => p.id === updated.id));
     log('✅ Insurance renewals, dated updates, shared coverage, and validation');
   } finally {
@@ -488,7 +518,7 @@ async function testInsurancePeriodUI() {
   const period = {
     id: 'p', provider: 'Test', policyNumber: '123', startDate: '2026-01-01',
     endDate: '2026-12-31', termMonths: 12, monthlyPremium: 50,
-    annualMileageAllowance: 12000, coveredVehicleIds: ['a', 'b'], notes: 'Shared'
+    annualMileageAllowance: 12000, coveredVehicleIds: ['a', 'b', 'removed'], notes: 'Shared'
   };
   let complianceCalls = 0;
   const context = {
@@ -505,15 +535,21 @@ async function testInsurancePeriodUI() {
     renderInsuranceMileageCompliance: () => {}
   };
   vm.createContext(context);
-  for (const name of ['calculateFullMonthsBetween', 'updateInsuranceTermMonths', 'showEditInsurancePolicyForm',
+  for (const name of ['calculateFullMonthsBetween', 'getInsurancePolicyFormData', 'updateInsuranceTermMonths', 'showEditInsurancePolicyForm',
     'showInsurancePeriodForm', 'updateInsuranceRenewalEnd', 'loadCarInsurance']) {
     vm.runInContext(extractFunction(source, `function ${name}\\s*\\([^)]*\\)\\s*`), context);
   }
   await context.loadCarInsurance('a');
   assert.strictEqual(complianceCalls, 0, 'shared allowance must not be evaluated per car');
   assert(dom.window.document.body.textContent.includes('2020 A One, 2021 B Two'));
-  context.showInsurancePeriodForm('a', 'p', 'renewal');
+  context.showEditInsurancePolicyForm('a', 'p');
   const get = id => dom.window.document.getElementById(`insurance-${id}-a`);
+  assert(context.getInsurancePolicyFormData('a').coveredVehicleIds.includes('removed'),
+    'corrections should retain coverage for cars that have since been deleted');
+  get('end-date').value = '2026-07-31';
+  get('end-date').dispatchEvent(new dom.window.Event('change'));
+  assert.strictEqual(get('term-months').value, '7', 'changing the end date should recalculate the policy term');
+  context.showInsurancePeriodForm('a', 'p', 'renewal');
   assert.strictEqual(get('provider').value, 'Test');
   assert.strictEqual(get('start-date').value, '2027-01-01');
   assert.strictEqual(get('end-date').value, '2027-12-31');

@@ -804,10 +804,11 @@ function deleteOdometerReading(carId, readingId) {
   return saveCarsData(cars);
 }
 
-function insuranceCoverage(cars, carId, value) {
+function insuranceCoverage(cars, carId, value, allowedMissingIds = []) {
   const ids = value === undefined ? [carId] : value;
   if (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length ||
-      ids.some(id => typeof id !== 'string' || !cars.vehicles.some(car => car.id === id))) {
+      ids.some(id => typeof id !== 'string' ||
+        (!cars.vehicles.some(car => car.id === id) && !allowedMissingIds.includes(id)))) {
     return { error: 'Coverage must include one or more distinct existing cars' };
   }
   return { value: ids };
@@ -866,7 +867,12 @@ function addInsurancePolicy(carId, policy) {
     const sourceStart = new Date(source.startDate).getTime();
     const sourceEnd = new Date(source.endDate).getTime();
     if (!Number.isFinite(sourceStart) || !Number.isFinite(sourceEnd)) return { success: false, error: 'Existing period dates must be corrected first' };
-    if (cars.vehicles.some(vehicle => vehicle.insurance.some(item => item.previousPeriodId === source.id))) {
+    const successors = [...new Map(cars.vehicles.flatMap(vehicle => vehicle.insurance)
+      .filter(item => item.previousPeriodId === source.id)
+      .map(item => [item.id, item])).values()];
+    const canSplitBeforeRenewal = policy.changeType === 'update' &&
+      successors.length === 1 && successors[0].changeType === 'renewal';
+    if (successors.length && !canSplitBeforeRenewal) {
       return { success: false, error: 'Changes must be made from the latest linked period' };
     }
     if (policy.changeType === 'renewal' && (termMonths.value === null || new Date(startDate.value).getTime() <= sourceEnd)) {
@@ -911,6 +917,11 @@ function addInsurancePolicy(carId, policy) {
       termMonths: calculateInsuranceTermMonths(source.startDate, previousEndIso) || null,
       coveredVehicleIds: oldCoverage
     }, oldCoverage);
+    for (const vehicle of cars.vehicles) {
+      for (const successor of vehicle.insurance) {
+        if (successor.previousPeriodId === source.id) successor.previousPeriodId = period.id;
+      }
+    }
   }
   storeInsurancePeriod(cars, period);
 
@@ -957,7 +968,9 @@ function updateInsurancePolicy(carId, policyId, policy) {
     if (endDate.error) {
       return { success: false, error: endDate.error };
     }
-    updatedPolicy.endDate = endDate.value;
+    updatedPolicy.endDate = endDate.value.slice(0, 10) === String(updatedPolicy.endDate || '').slice(0, 10)
+      ? updatedPolicy.endDate
+      : endDate.value;
   }
   if ('monthlyPremium' in policy) {
     const monthlyPremium = normalizeOptionalInsuranceNumber(policy.monthlyPremium, 'Monthly premium', { allowZero: true, round: 'cents' });
@@ -999,17 +1012,44 @@ function updateInsurancePolicy(carId, policyId, policy) {
   if (new Date(updatedPolicy.endDate).getTime() < new Date(updatedPolicy.startDate).getTime()) {
     return { success: false, error: 'End date must be on or after start date' };
   }
-  const allPeriods = cars.vehicles.flatMap(vehicle => vehicle.insurance);
+  const allPeriods = [...new Map(cars.vehicles.flatMap(vehicle => vehicle.insurance)
+    .map(item => [item.id, item])).values()];
   const previous = updatedPolicy.previousPeriodId && allPeriods.find(item => item.id === updatedPolicy.previousPeriodId);
   const next = allPeriods.find(item => item.previousPeriodId === policyId);
   const day = 24 * 60 * 60 * 1000;
+  const originalPolicy = car.insurance[index];
+  const changedEndDate = updatedPolicy.endDate.slice(0, 10) !== String(originalPolicy.endDate || '').slice(0, 10);
+  const adjustedPrevious = previous && updatedPolicy.changeType === 'update' &&
+      updatedPolicy.startDate.slice(0, 10) !== String(originalPolicy.startDate || '').slice(0, 10)
+    ? {
+        ...previous,
+        endDate: new Date(new Date(updatedPolicy.startDate).getTime() - day).toISOString(),
+        termMonths: calculateInsuranceTermMonths(previous.startDate,
+          new Date(new Date(updatedPolicy.startDate).getTime() - day).toISOString()) || null
+      }
+    : previous;
+  const adjustedNext = next && next.changeType === 'update' && changedEndDate
+    ? {
+        ...next,
+        startDate: new Date(new Date(updatedPolicy.endDate).getTime() + day).toISOString(),
+        termMonths: calculateInsuranceTermMonths(
+          new Date(new Date(updatedPolicy.endDate).getTime() + day).toISOString(), next.endDate) || null
+      }
+    : next;
   const start = new Date(updatedPolicy.startDate).getTime();
   const end = new Date(updatedPolicy.endDate).getTime();
-  if ((previous && (start <= new Date(previous.endDate).getTime() ||
-      (updatedPolicy.changeType === 'update' && start !== new Date(previous.endDate).getTime() + day))) ||
-      (next && (end >= new Date(next.startDate).getTime() ||
-      (next.changeType === 'update' && end + day !== new Date(next.startDate).getTime())))) {
+  if ((adjustedPrevious && (new Date(adjustedPrevious.endDate).getTime() <
+      new Date(adjustedPrevious.startDate).getTime() ||
+      start <= new Date(adjustedPrevious.endDate).getTime() ||
+      (updatedPolicy.changeType === 'update' && start !== new Date(adjustedPrevious.endDate).getTime() + day))) ||
+      (adjustedNext && (new Date(adjustedNext.endDate).getTime() <
+      new Date(adjustedNext.startDate).getTime() ||
+      end >= new Date(adjustedNext.startDate).getTime() ||
+      (adjustedNext.changeType === 'update' && end + day !== new Date(adjustedNext.startDate).getTime())))) {
     return { success: false, error: 'Dates must not overlap linked periods and updates must remain contiguous' };
+  }
+  if (changedEndDate) {
+    updatedPolicy.termMonths = calculateInsuranceTermMonths(updatedPolicy.startDate, updatedPolicy.endDate) || null;
   }
   const annualMileageValue = Number(updatedPolicy.annualMileageAllowance);
   if (!Number.isFinite(annualMileageValue) || annualMileageValue <= 0) {
@@ -1030,10 +1070,17 @@ function updateInsurancePolicy(carId, policyId, policy) {
   }
 
   const oldCoverage = updatedPolicy.coveredVehicleIds || [carId];
-  const coverage = insuranceCoverage(cars, carId, policy.coveredVehicleIds === undefined ? oldCoverage : policy.coveredVehicleIds);
+  const coverage = insuranceCoverage(cars, carId,
+    policy.coveredVehicleIds === undefined ? oldCoverage : policy.coveredVehicleIds, oldCoverage);
   if (coverage.error) return { success: false, error: coverage.error };
   updatedPolicy.coveredVehicleIds = coverage.value;
   storeInsurancePeriod(cars, updatedPolicy, oldCoverage);
+  if (adjustedPrevious && adjustedPrevious !== previous) {
+    storeInsurancePeriod(cars, adjustedPrevious, previous.coveredVehicleIds || [carId]);
+  }
+  if (adjustedNext && adjustedNext !== next) {
+    storeInsurancePeriod(cars, adjustedNext, next.coveredVehicleIds || [carId]);
+  }
   return saveCarsData(cars);
 }
 

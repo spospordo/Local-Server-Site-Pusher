@@ -27599,6 +27599,15 @@
         }
 
         function getInsurancePolicyFormData(carId) {
+            const coveredVehicleIds = Array.from(document.querySelectorAll(`#insurance-cars-${carId} input:checked`), input => input.value);
+            const policyId = document.getElementById(`insurance-policy-id-${carId}`).value;
+            const existingPolicy = currentCarsData?.vehicles?.flatMap(vehicle => vehicle.insurance || [])
+                .find(policy => policy.id === policyId);
+            for (const id of existingPolicy?.coveredVehicleIds || []) {
+                if (!currentCarsData.vehicles.some(vehicle => vehicle.id === id) && !coveredVehicleIds.includes(id)) {
+                    coveredVehicleIds.push(id);
+                }
+            }
             return {
                 provider: document.getElementById(`insurance-provider-${carId}`).value.trim(),
                 policyNumber: document.getElementById(`insurance-policy-number-${carId}`).value.trim(),
@@ -27607,7 +27616,7 @@
                 monthlyPremium: document.getElementById(`insurance-monthly-premium-${carId}`).value.trim(),
                 termMonths: document.getElementById(`insurance-term-months-${carId}`).value.trim(),
                 annualMileageAllowance: document.getElementById(`insurance-annual-miles-${carId}`).value.trim(),
-                coveredVehicleIds: Array.from(document.querySelectorAll(`#insurance-cars-${carId} input:checked`), input => input.value),
+                coveredVehicleIds,
                 notes: document.getElementById(`insurance-notes-${carId}`).value.trim()
             };
         }
@@ -28102,6 +28111,9 @@
             if (startInput) startInput.addEventListener('change', () => {
                 if (document.getElementById(`insurance-mode-${car.id}`).value === 'renewal') updateInsuranceRenewalEnd(car.id);
                 else updateInsuranceTermMonths(car.id);
+            });
+            if (endInput) endInput.addEventListener('change', () => {
+                if (document.getElementById(`insurance-mode-${car.id}`).value !== 'renewal') updateInsuranceTermMonths(car.id);
             });
             document.getElementById(`insurance-term-months-${car.id}`).addEventListener('change', () => updateInsuranceRenewalEnd(car.id));
 
