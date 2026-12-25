@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const vm = require('vm');
+const { JSDOM } = require('jsdom');
 
 const repoRoot = path.join(__dirname, '..');
 const house = require(path.join(repoRoot, 'modules', 'house.js'));
@@ -206,6 +207,114 @@ function testHouseCarsModule() {
     carsData = house.getCarsData();
     assert.strictEqual(carsData.vehicles.length, 0, 'car should be removed');
     log('✅ deleteCar removes vehicles');
+  } finally {
+    cleanup(tempDir);
+  }
+}
+
+function testInsurancePeriods() {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'house-insurance-test-'));
+  try {
+    house.init({ house: { dataFilePath: path.join(tempDir, 'house.json') } });
+    for (const model of ['One', 'Two', 'Three', 'Four']) {
+      assert(house.addCar({ make: 'Test', model, year: '2020' }).success);
+    }
+    let cars = house.getCarsData().vehicles;
+    const [one, two, three, four] = cars.map(car => car.id);
+    const initial = {
+      provider: 'Provider', policyNumber: 'P1', startDate: '2026-01-01',
+      endDate: '2026-12-31', annualMileageAllowance: 12000, monthlyPremium: 100, notes: 'Original'
+    };
+    assert(house.addInsurancePolicy(one, initial).success);
+    cars = house.getCarsData().vehicles;
+    const original = cars[0].insurance[0];
+    assert(house.addInsurancePolicy(one, {
+      ...initial, sourcePeriodId: original.id, changeType: 'renewal', startDate: '2027-01-01',
+      endDate: '2027-12-31', termMonths: 12, monthlyPremium: 130, coveredVehicleIds: [one, two]
+    }).success);
+    cars = house.getCarsData().vehicles;
+    assert.deepStrictEqual(cars[0].insurance.find(p => p.id === original.id), original);
+    assert.strictEqual(cars[1].insurance.length, 1);
+    assert.strictEqual(cars[2].insurance.length, 0);
+    const renewal = cars[1].insurance[0];
+    assert.deepStrictEqual(cars[0].insurance.find(p => p.id === renewal.id), renewal);
+    assert.strictEqual(renewal.previousPeriodId, original.id);
+    assert(house.addInsurancePolicy(one, {
+      ...original, sourcePeriodId: original.id, changeType: 'update',
+      startDate: '2026-07-01', endDate: '2026-12-31', termMonths: 6,
+      monthlyPremium: 115, coveredVehicleIds: [one, two]
+    }).success, 'a current period should be updateable before its scheduled renewal');
+    cars = house.getCarsData().vehicles;
+    const currentUpdate = cars[0].insurance.find(p => p.previousPeriodId === original.id);
+    const scheduledRenewal = cars[0].insurance.find(p => p.id === renewal.id);
+    assert.strictEqual(cars[0].insurance.find(p => p.id === original.id).endDate.slice(0, 10), '2026-06-30');
+    assert.strictEqual(scheduledRenewal.previousPeriodId, currentUpdate.id);
+    assert.strictEqual(cars[1].insurance.find(p => p.id === scheduledRenewal.id).previousPeriodId, currentUpdate.id);
+    assert(house.updateInsurancePolicy(two, renewal.id, { notes: 'Corrected' }).success);
+    cars = house.getCarsData().vehicles;
+    assert.strictEqual(cars[0].insurance.find(p => p.id === renewal.id).notes, 'Corrected');
+    assert(house.addInsurancePolicy(two, {
+      ...renewal, sourcePeriodId: renewal.id, changeType: 'update',
+      startDate: '2027-07-01', endDate: '2027-12-31', termMonths: 6,
+      annualMileageAllowance: 9000, coveredVehicleIds: [two, three]
+    }).success);
+    cars = house.getCarsData().vehicles;
+    const previous = cars[0].insurance.find(p => p.id === renewal.id);
+    assert.strictEqual(previous.endDate.slice(0, 10), '2027-06-30');
+    assert.strictEqual(previous.termMonths, 6);
+    assert.strictEqual(previous.annualMileageAllowance, 12000);
+    assert.deepStrictEqual(cars[1].insurance.find(p => p.id === renewal.id), previous);
+    const updated = cars[2].insurance[0];
+    assert.strictEqual(updated.annualMileageAllowance, 9000);
+    assert.deepStrictEqual(cars[1].insurance.find(p => p.id === updated.id), updated);
+    assert(!cars[0].insurance.some(p => p.id === updated.id));
+    assert(house.updateInsurancePolicy(two, renewal.id, { endDate: '2027-07-01' }).success);
+    cars = house.getCarsData().vehicles;
+    assert.strictEqual(cars[2].insurance.find(p => p.id === updated.id).startDate.slice(0, 10), '2027-07-02');
+    assert.strictEqual(cars[1].insurance.find(p => p.id === renewal.id).termMonths, 6);
+    assert(house.updateInsurancePolicy(two, updated.id, { startDate: '2027-07-02' }).success);
+    cars = house.getCarsData().vehicles;
+    assert.strictEqual(cars[1].insurance.find(p => p.id === renewal.id).endDate.slice(0, 10), '2027-07-01');
+    assert.strictEqual(cars[0].insurance.find(p => p.id === renewal.id).endDate.slice(0, 10), '2027-07-01');
+    assert(house.updateInsurancePolicy(two, updated.id, { startDate: '2027-07-01' }).success);
+    cars = house.getCarsData().vehicles;
+    assert.strictEqual(cars[1].insurance.find(p => p.id === renewal.id).endDate.slice(0, 10), '2027-06-30');
+    assert(house.updateInsurancePolicy(two, renewal.id, { endDate: '2027-06-29' }).success);
+    cars = house.getCarsData().vehicles;
+    assert.strictEqual(cars[2].insurance.find(p => p.id === updated.id).startDate.slice(0, 10), '2027-06-30');
+    assert(house.updateInsurancePolicy(two, renewal.id, { endDate: '2027-06-30' }).success);
+    cars = house.getCarsData().vehicles;
+    assert.strictEqual(cars[2].insurance.find(p => p.id === updated.id).startDate.slice(0, 10), '2027-07-01');
+    assert.strictEqual(house.updateInsurancePolicy(one, original.id, { endDate: '2027-01-01' }).success, false);
+    assert.strictEqual(house.addInsurancePolicy(one, {
+      ...initial, sourcePeriodId: original.id, changeType: 'renewal',
+      startDate: '2028-01-01', endDate: '2028-12-31', termMonths: 12
+    }).success, false);
+    assert.strictEqual(house.addInsurancePolicy(two, { ...initial, coveredVehicleIds: [] }).success, false);
+    assert.strictEqual(house.addInsurancePolicy(two, { ...initial, coveredVehicleIds: ['missing'] }).success, false);
+    assert.strictEqual(house.addInsurancePolicy(two, { ...initial, startDate: '2026-02-30' }).success, false);
+    assert.strictEqual(house.addInsurancePolicy(two, { ...initial, termMonths: 0 }).success, false);
+    assert.strictEqual(house.addInsurancePolicy(two, { ...initial, monthlyPremium: -1 }).success, false);
+    assert.strictEqual(house.addInsurancePolicy(two, { ...initial, annualMileageAllowance: 0 }).success, false);
+    const timestampedPolicy = {
+      ...initial, startDate: '2026-01-01T12:00:00Z', coveredVehicleIds: [four]
+    };
+    assert(house.addInsurancePolicy(four, timestampedPolicy).success);
+    const timestampedSource = house.getCarsData().vehicles.find(car => car.id === four).insurance[0];
+    assert.strictEqual(house.addInsurancePolicy(four, {
+      ...timestampedPolicy, sourcePeriodId: timestampedSource.id, changeType: 'update',
+      startDate: '2026-01-02', coveredVehicleIds: [four]
+    }).success, false, 'dated update must not create a preceding period ending before its start');
+    const unchangedTimestampedSource = house.getCarsData().vehicles.find(car => car.id === four).insurance;
+    assert.strictEqual(unchangedTimestampedSource.length, 1, 'rejected update must not store a partial period');
+    assert.strictEqual(unchangedTimestampedSource[0].endDate, timestampedSource.endDate);
+    assert(house.deleteCar(three).success);
+    assert(house.updateInsurancePolicy(two, updated.id, { notes: 'Retained deleted-car coverage' }).success);
+    cars = house.getCarsData().vehicles;
+    assert(cars[1].insurance.find(p => p.id === updated.id).coveredVehicleIds.includes(three));
+    assert(house.deleteInsurancePolicy(two, updated.id).success);
+    assert(!house.getCarsData().vehicles[1].insurance.some(p => p.id === updated.id));
+    log('✅ Insurance renewals, dated updates, shared coverage, and validation');
   } finally {
     cleanup(tempDir);
   }
@@ -415,16 +524,71 @@ function testInsuranceMileageComplianceMessaging() {
   log('✅ insurance mileage compliance messaging distinguishes pace-to-date from annual projection');
 }
 
+async function testInsurancePeriodUI() {
+  const source = fs.readFileSync(path.join(repoRoot, 'admin', 'dashboard.html'), 'utf8');
+  const dom = new JSDOM('<details id="car-insurance-a"><div id="insurance-content-a"></div></details>');
+  const period = {
+    id: 'p', provider: 'Test', policyNumber: '123', startDate: '2026-01-01',
+    endDate: '2026-12-31', termMonths: 12, monthlyPremium: 50,
+    annualMileageAllowance: 12000, coveredVehicleIds: ['a', 'b', 'removed'], notes: 'Shared'
+  };
+  let complianceCalls = 0;
+  const context = {
+    document: dom.window.document, Date, Number, Math,
+    currentCarsData: { vehicles: [
+      { id: 'a', year: '2020', make: 'A', model: 'One', insurance: [period] },
+      { id: 'b', year: '2021', make: 'B', model: 'Two', insurance: [period] }
+    ] },
+    escapeHtml: value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
+    getInsurancePolicyStatus: () => ({ color: 'green', icon: '', label: 'Active' }),
+    formatCarsCurrency: value => String(value),
+    computeMileageAnalysis: () => ({ monthlyAverage: 0 }),
+    computeInsuranceMileageCompliance: () => { complianceCalls++; },
+    renderInsuranceMileageCompliance: () => {}
+  };
+  vm.createContext(context);
+  for (const name of ['calculateFullMonthsBetween', 'getInsurancePolicyFormData', 'updateInsuranceTermMonths', 'showEditInsurancePolicyForm',
+    'showInsurancePeriodForm', 'updateInsuranceRenewalEnd', 'loadCarInsurance']) {
+    vm.runInContext(extractFunction(source, `function ${name}\\s*\\([^)]*\\)\\s*`), context);
+  }
+  await context.loadCarInsurance('a');
+  assert.strictEqual(complianceCalls, 0, 'shared allowance must not be evaluated per car');
+  assert(dom.window.document.body.textContent.includes('2020 A One, 2021 B Two'));
+  context.showEditInsurancePolicyForm('a', 'p');
+  const get = id => dom.window.document.getElementById(`insurance-${id}-a`);
+  assert(context.getInsurancePolicyFormData('a').coveredVehicleIds.includes('removed'),
+    'corrections should retain coverage for cars that have since been deleted');
+  get('end-date').value = '2026-07-31';
+  get('end-date').dispatchEvent(new dom.window.Event('change'));
+  assert.strictEqual(get('term-months').value, '7', 'changing the end date should recalculate the policy term');
+  context.showInsurancePeriodForm('a', 'p', 'renewal');
+  assert.strictEqual(get('provider').value, 'Test');
+  assert.strictEqual(get('start-date').value, '2027-01-01');
+  assert.strictEqual(get('end-date').value, '2027-12-31');
+  get('term-months').value = '6';
+  get('term-months').dispatchEvent(new dom.window.Event('change'));
+  assert.strictEqual(get('end-date').value, '2027-06-30');
+  assert.strictEqual(dom.window.document.querySelectorAll('#insurance-cars-a input:checked').length, 2);
+  context.showInsurancePeriodForm('a', 'p', 'update');
+  assert.strictEqual(get('mode').value, 'update');
+  assert.strictEqual(get('end-date').value, '2026-12-31');
+  log('✅ Insurance period form prefills renewals and avoids shared mileage comparisons');
+}
+
+(async () => {
 try {
   log('Running Cars feature checks...\n');
   testHouseCarsModule();
+  testInsurancePeriods();
   testCarComplianceRecords();
   testCarComplianceDisplay();
   testStaticIntegration();
   testInsuranceMileageComplianceMessaging();
+  await testInsurancePeriodUI();
   log('\n🎉 Cars feature checks passed');
 } catch (error) {
   console.error('\n❌ Cars feature checks failed');
   console.error(error);
   process.exit(1);
 }
+})();
