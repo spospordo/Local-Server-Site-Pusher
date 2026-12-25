@@ -9,6 +9,21 @@ All notable changes to this project will be documented in this file.
 - **Improved Flight Validation Logging**: Added detailed logging to track API key usage and presence during flight validation operations for easier debugging.
 - **Enhanced Error Messages**: Flight validation errors now provide more specific and actionable guidance, directing users to Smart Mirror settings when API key issues occur.
 
+## [2.34.19] - 2026-12-25
+
+### Patch Update
+- Automated version bump based on recent changes
+- Changes included:
+  - Merge pull request #749 from spospordo/copilot/extend-renew-car-insurance-policy
+  - Reject invalid insurance update intervals
+  - Fix linked insurance period corrections
+  - Add check for linked insurance periods before deletion
+  - Refactor update policy validation logic
+  - Validate linked insurance period boundaries
+  - Add linked insurance periods and shared coverage
+  - Initial plan
+
+
 ## [2.34.18] - 2026-12-22
 
 ### Patch Update
