@@ -69,6 +69,12 @@ async function main() {
 
     const dom = new JSDOM('<div id="widget-smartWidget"></div>', { runScripts: 'outside-only' });
     const w = dom.window;
+    let resizeObserver;
+    w.ResizeObserver = class {
+        constructor(callback) { this.callback = callback; resizeObserver = this; }
+        observe(target) { this.observed = target; }
+        unobserve(target) { this.unobserved = target; }
+    };
     w.eval('var aiDisplayExpiryTimer = null, aiDisplayExpiryDeadline = Infinity;' +
         extract(mirror, 'function scheduleAiDisplayExpiry(deadline)', '// Render rain forecast sub-widget'));
     const future = new Date(Date.now() + 100).toISOString();
@@ -79,18 +85,42 @@ async function main() {
         { title: 'Old', type: 'html', content: '<b>old</b>', expiresAt: '2000-01-01T00:00:00Z' }
     ], themeCss);
     w.document.body.appendChild(result);
-    assert.strictEqual(result.querySelectorAll('iframe').length, 2);
+    assert.strictEqual(result.querySelectorAll('iframe').length, 3);
     assert.strictEqual(result.firstChild.firstChild.tagName, 'IFRAME');
-    const firstFrameDoc = new JSDOM(result.firstChild.firstChild.srcdoc).window.document;
+    const firstFrame = result.firstChild.firstChild;
+    const measurement = result.firstChild.lastChild;
+    const firstFrameDoc = new JSDOM(firstFrame.srcdoc).window.document;
     assert.strictEqual(firstFrameDoc.querySelector('.eyebrow').textContent, '<img src=x>');
     assert.strictEqual(firstFrameDoc.querySelectorAll('img').length, 0);
     assert.strictEqual(result.querySelectorAll('img').length, 0);
-    for (const frame of result.querySelectorAll('iframe')) {
+    for (const frame of [firstFrame, result.children[1].firstChild]) {
         assert.strictEqual(frame.getAttribute('sandbox'), '');
         assert(frame.srcdoc.includes("default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"));
         assert(frame.srcdoc.includes(themeCss));
     }
-    assert(result.querySelectorAll('iframe')[1].srcdoc.includes('data:image/png;base64,AAAA'));
+    assert.strictEqual(measurement.getAttribute('sandbox'), 'allow-same-origin');
+    assert.strictEqual(measurement.getAttribute('aria-hidden'), 'true');
+    assert.strictEqual(measurement.srcdoc, firstFrame.srcdoc);
+    let width = 300, height = 240;
+    firstFrame.getBoundingClientRect = () => ({ width });
+    Object.defineProperty(measurement, 'contentDocument', { value: {
+        body: {}, documentElement: { get scrollHeight() { return height; } }
+    } });
+    measurement.dispatchEvent(new w.Event('load'));
+    assert.strictEqual(firstFrame.style.height, '240px');
+    assert.strictEqual(measurement.style.width, '300px');
+    assert.strictEqual(resizeObserver.observed, firstFrame);
+    width = 180;
+    height = 320;
+    resizeObserver.callback([{ target: firstFrame }]);
+    assert.strictEqual(firstFrame.style.height, '320px');
+    assert.strictEqual(measurement.style.width, '180px');
+    width = 400;
+    height = 45;
+    resizeObserver.callback([{ target: firstFrame }]);
+    assert.strictEqual(firstFrame.style.height, '45px');
+    assert(result.children[1].firstChild.srcdoc.includes('data:image/png;base64,AAAA'));
+    assert.strictEqual(result.children[1].firstChild.style.height, '150px');
     assert.strictEqual(w.hacked, undefined);
     const unthemed = w.renderAiDisplay([{ title: 'No theme', type: 'html', content: '<p>x</p>' }]);
     assert(!unthemed.querySelector('iframe').srcdoc.includes(themeCss));
@@ -126,6 +156,7 @@ async function main() {
     await w.checkAndUpdateTheme();
     assert(w.document.body.classList.contains('theme-light'));
     assert(themedFrame.srcdoc.includes('<body class="theme-light">'));
+    assert(measurement.srcdoc.includes('<body class="theme-light">'));
     styles = frameStyles();
     assert.strictEqual(styles.body.color, 'rgb(51, 51, 51)');
     assert.strictEqual(styles.accent.color, 'rgb(138, 89, 0)');
@@ -140,6 +171,8 @@ async function main() {
     themed.remove();
     await new Promise(resolve => setTimeout(resolve, 150));
     assert.strictEqual(result.children.length, 0);
+    resizeObserver.callback([{ target: firstFrame }]);
+    assert.strictEqual(resizeObserver.unobserved, firstFrame);
 
     let scheduled = 0, scheduledCallback;
     const realSetTimeout = w.setTimeout;
