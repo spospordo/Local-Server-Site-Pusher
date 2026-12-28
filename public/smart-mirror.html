@@ -3828,6 +3828,13 @@
             });
         }
 
+        const aiDisplayResizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(entries => {
+            entries.forEach(({ target }) => {
+                if (!target.isConnected) aiDisplayResizeObserver.unobserve(target);
+                else target.resizeAiDisplay();
+            });
+        });
+
         function renderAiDisplay(items, themeCss) {
             const container = document.createElement('div');
             container.style.cssText = 'display:flex;flex-direction:column;gap:12px';
@@ -3868,6 +3875,27 @@
                     'body .ai-display-content > .card{padding:0;border:0;border-radius:0;background:transparent;box-shadow:none}';
                 frame.srcdoc = '<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'"><style>' + css + '</style></head><body class="theme-' + theme + '">' + title.outerHTML + '<div class="ai-display-content">' + template.innerHTML + '</div></body></html>';
                 card.appendChild(frame);
+                if (item.type === 'html') {
+                    const measurement = document.createElement('iframe');
+                    measurement.setAttribute('sandbox', 'allow-same-origin');
+                    measurement.setAttribute('scrolling', 'no');
+                    measurement.setAttribute('aria-hidden', 'true');
+                    measurement.tabIndex = -1;
+                    measurement.style.cssText = 'position:absolute;left:-10000px;top:0;width:0;height:0;border:0;visibility:hidden';
+                    frame.resizeAiDisplay = () => {
+                        const width = frame.getBoundingClientRect().width;
+                        if (!width || !measurement.contentDocument || !measurement.contentDocument.body) return;
+                        measurement.style.width = width + 'px';
+                        const height = measurement.contentDocument.documentElement.scrollHeight;
+                        if (height) frame.style.height = height + 'px';
+                    };
+                    measurement.addEventListener('load', () => {
+                        frame.resizeAiDisplay();
+                        if (aiDisplayResizeObserver) aiDisplayResizeObserver.observe(frame);
+                    });
+                    measurement.srcdoc = frame.srcdoc;
+                    card.appendChild(measurement);
+                }
                 container.appendChild(card);
                 if (Number.isFinite(expires)) {
                     card.dataset.expiresAt = String(expires);
