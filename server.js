@@ -9103,26 +9103,24 @@ app.get('/api/smart-mirror/rain-forecast', async (req, res) => {
     
     // Analyze forecast for rain
     const rainDays = [];
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
     
-    result.forecast.days.forEach((day, index) => {
-      const dayDate = new Date(day.date);
-      const daysFromNow = Math.round((dayDate - today) / (1000 * 60 * 60 * 24));
+    result.days.forEach((day) => {
+      const daysFromNow = smartMirror.getDaysFromToday(day.date, result.timezone);
+      const condition = (day.condition || '').toLowerCase();
       
       // Check if there's rain in the forecast
       // Rain conditions include: Rain, Drizzle, Thunderstorm, or high precipitation probability
-      const hasRain = day.description.toLowerCase().includes('rain') ||
-                      day.description.toLowerCase().includes('drizzle') ||
-                      day.description.toLowerCase().includes('thunderstorm') ||
-                      (day.pop && day.pop.length > 0 && Math.max(...day.pop) > 0.3); // 30% or higher
+      const hasRain = condition.includes('rain') ||
+                      condition.includes('drizzle') ||
+                      condition.includes('thunderstorm') ||
+                      day.precipChance > 30; // above 30%
       
       if (hasRain && daysFromNow >= 0) {
         rainDays.push({
           daysFromNow: daysFromNow,
           date: day.date,
-          description: day.description,
-          precipitation: day.pop && day.pop.length > 0 ? Math.max(...day.pop) : 0
+          description: day.condition,
+          precipitation: (day.precipChance || 0) / 100
         });
       }
     });
@@ -9894,16 +9892,13 @@ app.get('/api/smart-mirror/smart-widget', async (req, res) => {
               
               if (forecastResult.success) {
                 const rainDays = [];
-                const today = new Date();
-                today.setHours(0, 0, 0, 0);
                 
                 // Log forecast data for diagnostics
                 logger.debug(logger.categories.SMART_MIRROR, `Processing forecast with ${forecastResult.days?.length || 0} days`);
                 
                 const days = forecastResult.days || [];
                 days.forEach((day) => {
-                  const dayDate = new Date(day.date);
-                  const daysFromNow = Math.round((dayDate - today) / (1000 * 60 * 60 * 24));
+                  const daysFromNow = smartMirror.getDaysFromToday(day.date, forecastResult.timezone);
                   
                   // Check for rain-related conditions in the condition field
                   const condition = (day.condition || '').toLowerCase();
@@ -10000,14 +9995,10 @@ app.get('/api/smart-mirror/smart-widget', async (req, res) => {
               );
               
               if (heatForecastResult.success) {
-                const today = new Date();
-                today.setHours(0, 0, 0, 0);
-                
                 const hotDays = [];
                 const heatDays = heatForecastResult.days || [];
                 heatDays.forEach((day) => {
-                  const dayDate = new Date(day.date);
-                  const daysFromNow = Math.round((dayDate - today) / (1000 * 60 * 60 * 24));
+                  const daysFromNow = smartMirror.getDaysFromToday(day.date, heatForecastResult.timezone);
                   if (daysFromNow >= 0 && daysFromNow <= 2 && day.tempHigh >= heatThreshold) {
                     hotDays.push({
                       daysFromNow,
@@ -10062,30 +10053,39 @@ app.get('/api/smart-mirror/smart-widget', async (req, res) => {
               );
               
               if (changeForecastResult.success) {
-                const today = new Date();
-                today.setHours(0, 0, 0, 0);
+                const offsetSec = changeForecastResult.timezone;
                 
                 // Collect the next 4 days (today + 3 more) to evaluate 3 day-to-day changes
                 const forecastDays = (changeForecastResult.days || [])
                   .map(day => ({
                     ...day,
-                    daysFromNow: Math.round((new Date(day.date) - today) / (1000 * 60 * 60 * 24))
+                    daysFromNow: smartMirror.getDaysFromToday(day.date, offsetSec)
                   }))
                   .filter(day => day.daysFromNow >= 0 && day.daysFromNow <= 3)
                   .sort((a, b) => a.daysFromNow - b.daysFromNow);
 
-                const todayDateString = new Date().toISOString().split('T')[0];
-                const todayForecastDay = forecastDays.find(day => day.daysFromNow === 0);
+                // Today and future days are both OWM daily highs, from the two products OWM
+                // offers: today may come from current weather, future days from the forecast.
+                const todayDateString = smartMirror.getLocalDateKey(Date.now(), offsetSec);
+                let todayForecastDay = forecastDays.find(day => day.daysFromNow === 0);
+
+                const hasValidCachedDailyHigh = (
+                  dailyTempHighCache.date === todayDateString &&
+                  dailyTempHighCache.location === smartWidgetConfig.location &&
+                  dailyTempHighCache.units === units &&
+                  typeof dailyTempHighCache.tempHigh === 'number'
+                );
+
+                // Late in the local day the forecast has no slots left for today
+                if (!todayForecastDay && hasValidCachedDailyHigh) {
+                  todayForecastDay = { date: todayDateString, daysFromNow: 0, tempHigh: dailyTempHighCache.tempHigh };
+                  forecastDays.unshift(todayForecastDay);
+                }
 
                 if (todayForecastDay) {
-                  const hasValidCachedDailyHigh = (
-                    dailyTempHighCache.date === todayDateString &&
-                    dailyTempHighCache.location === smartWidgetConfig.location &&
-                    dailyTempHighCache.units === units &&
-                    typeof dailyTempHighCache.tempHigh === 'number'
-                  );
-
                   if (hasValidCachedDailyHigh) {
+                    // The cache only rises: remaining forecast slots cover less of the day over time
+                    dailyTempHighCache.tempHigh = Math.max(dailyTempHighCache.tempHigh, todayForecastDay.tempHigh);
                     logger.debug(
                       logger.categories.SMART_MIRROR,
                       `Temp Change sub-widget: Using cached daily high ${dailyTempHighCache.tempHigh}° for ${todayDateString}`
@@ -10098,9 +10098,10 @@ app.get('/api/smart-mirror/smart-widget', async (req, res) => {
                       units
                     );
 
+                    // Current weather tempMax can be far below the day's high (e.g. overnight)
                     let fetchedDailyHigh = todayForecastDay.tempHigh;
                     if (weatherResult.success && typeof weatherResult.data?.tempMax === 'number') {
-                      fetchedDailyHigh = weatherResult.data.tempMax;
+                      fetchedDailyHigh = Math.max(fetchedDailyHigh, weatherResult.data.tempMax);
                     }
 
                     dailyTempHighCache.date = todayDateString;
@@ -10116,24 +10117,7 @@ app.get('/api/smart-mirror/smart-widget', async (req, res) => {
                   }
                 }
                 
-                const changeDays = [];
-                for (let i = 1; i < forecastDays.length; i++) {
-                  const prevDay = forecastDays[i - 1];
-                  const currDay = forecastDays[i];
-                  const change = currDay.tempHigh - prevDay.tempHigh;
-                  if (Math.abs(change) >= changeThreshold) {
-                    changeDays.push({
-                      daysFromNow: currDay.daysFromNow,
-                      date: currDay.date,
-                      dayName: currDay.dayName || 'Unknown',
-                      tempHigh: currDay.tempHigh,
-                      prevTempHigh: prevDay.tempHigh,
-                      change: Math.round(change),
-                      direction: change > 0 ? 'up' : 'down',
-                      threshold: changeThreshold
-                    });
-                  }
-                }
+                const changeDays = smartMirror.findTempChanges(forecastDays, changeThreshold);
                 
                 if (changeDays.length > 0) {
                   logger.success(logger.categories.SMART_MIRROR,

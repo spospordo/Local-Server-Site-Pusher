@@ -115,7 +115,7 @@ Each sub-widget can be:
 The **Extreme Weather** panel groups three weather-alert sub-widgets:
 - **Rain Expected**: Standard rain forecast (enabled/priority/cycle time)
 - **High Heat**: Set a **Max High Temperature** — the sub-widget appears if any of the next 3 forecast days exceeds it
-- **Temp Change**: Set a **Significant Change (degrees)** — the sub-widget appears if the day-to-day high shifts by at least this amount between any two consecutive days in the next 3-day forecast
+- **Temp Change**: Set a **Significant Change (degrees)** — the sub-widget appears if the day-to-day high shifts by at least this amount between any two consecutive days in the next 3-day forecast. Days are calendar days at the weather location; today's high may also come from OpenWeatherMap's current weather
 
 #### Shared Configuration
 
