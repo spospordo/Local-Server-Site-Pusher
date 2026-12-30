@@ -125,22 +125,14 @@ async function testCacheControlHeaders() {
       hasCacheControl ? `Cache-Control: ${hasCacheControl}` : 'Missing'
     );
     
-    // Check that it's not set to no-cache
-    const isPublicCache = hasCacheControl && hasCacheControl.includes('public');
+    const isNoStore = hasCacheControl && hasCacheControl.includes('no-store');
     logTest(
-      'Cache-Control allows public caching',
-      isPublicCache,
-      isPublicCache ? 'Allows client-side caching' : 'Prevents caching'
+      'Cache-Control prevents browser caching',
+      isNoStore,
+      isNoStore ? 'Prevents stale browser data' : 'Browser may cache stale data'
     );
-    
-    const hasMaxAge = hasCacheControl && hasCacheControl.includes('max-age');
-    logTest(
-      'Cache-Control includes max-age',
-      hasMaxAge,
-      hasMaxAge ? hasCacheControl : 'No max-age directive'
-    );
-    
-    return true;
+
+    return !!isNoStore;
   } catch (error) {
     logTest('Cache-Control headers test', false, `Error: ${error.message}`);
     return false;
@@ -300,7 +292,7 @@ async function runTests() {
       console.log('✅ All calendar caching tests passed!');
       console.log('\n📋 Features tested:');
       console.log('   • Cache metadata in API responses');
-      console.log('   • HTTP Cache-Control headers (public, max-age)');
+      console.log('   • HTTP Cache-Control headers (no-store)');
       console.log('   • Cache reuse across multiple requests');
       console.log('   • Fetch status tracking per URL');
       console.log('   • Configuration support for cache TTL');

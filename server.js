@@ -8902,12 +8902,8 @@ app.get('/api/smart-mirror/calendar', async (req, res) => {
       return res.json({ success: false, error: 'Calendar widget not enabled', events: [] });
     }
     
-    // Get cache TTL from config for HTTP headers (fetchCalendarEvents will also load config internally)
-    const cacheTTL = config.calendarCacheTTL || smartMirror.DEFAULT_CALENDAR_CACHE_TTL;
-    
-    // Set cache-control headers to allow client-side caching
-    res.setHeader('Cache-Control', `public, max-age=${cacheTTL}`);
-    res.setHeader('Expires', new Date(Date.now() + cacheTTL * 1000).toUTCString());
+    // The server cache accounts for configuration changes; browser caches cannot.
+    res.setHeader('Cache-Control', 'no-store');
     
     const result = await smartMirror.fetchCalendarEvents(calendarConfig.calendarUrls || []);
     res.json(result);

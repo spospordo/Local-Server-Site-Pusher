@@ -6,6 +6,7 @@ const axios = require('axios');
 const Parser = require('rss-parser');
 const ical = require('node-ical');
 const SunCalc = require('suncalc');
+const { gunzipSync } = require('zlib');
 
 // Read version from package.json
 const packageJson = require('../package.json');
@@ -15,6 +16,8 @@ const APP_NAME = packageJson.name;
 // Configuration constants
 const CACHE_MIN_INTERVAL_MS = 5000; // Minimum time between Home Assistant requests
 const DEFAULT_CALENDAR_CACHE_TTL = 600; // Default: 10 minutes in seconds
+const CALENDAR_WINDOW_DAYS = 30;
+const MAX_CALENDAR_BYTES = 10 * 1024 * 1024;
 const CALENDAR_CACHE_BACKOFF_MS = 30000; // 30 seconds backoff on errors
 const DEFAULT_HA_REFRESH_INTERVAL_MS = 60000; // Default HA data refresh: 1 minute
 
@@ -25,6 +28,7 @@ const ENCRYPTION_KEY = process.env.SMARTMIRROR_KEY || 'smartmirror-default-key-c
 // Calendar cache state - stores fetched calendar data with metadata
 const calendarCache = {
   data: null,           // Cached calendar events
+  key: null,
   timestamp: 0,         // When data was last fetched
   etags: {},           // ETags by URL for conditional requests
   lastModified: {},    // Last-Modified headers by URL
@@ -1227,9 +1231,13 @@ function _applyEventFilters(events, filterConfig) {
   return cleanedEvents;
 }
 
+function calendarCacheKey(calendarUrls, filters) {
+  return crypto.createHash('sha256').update(JSON.stringify([calendarUrls, filters])).digest('hex');
+}
+
 // Fetch calendar events from ICS feed with server-side caching
 async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
-  logger.debug(logger.categories.SMART_MIRROR, `Fetching calendar events from ${calendarUrls.length} feeds (forceRefresh: ${forceRefresh})`);
+  logger.debug(logger.categories.SMART_MIRROR, `Fetching calendar events from ${calendarUrls?.length || 0} feeds (forceRefresh: ${forceRefresh})`);
   
   if (!calendarUrls || calendarUrls.length === 0) {
     logger.warning(logger.categories.SMART_MIRROR, 'No calendar URLs configured');
@@ -1240,15 +1248,22 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
   const config = loadConfig();
   const cacheTTL = (config.calendarCacheTTL || DEFAULT_CALENDAR_CACHE_TTL) * 1000; // Convert to milliseconds
   const now = Date.now();
+  const cacheKey = calendarCacheKey(calendarUrls, config.calendarEventFilters);
+  const sameCache = calendarCache.key === cacheKey;
+  const previousData = sameCache ? calendarCache.data : null;
+  const etags = Object.assign(Object.create(null), sameCache ? calendarCache.etags : null);
+  const lastModified = Object.assign(Object.create(null), sameCache ? calendarCache.lastModified : null);
+  const cacheErrors = Object.assign(Object.create(null), sameCache ? calendarCache.errors : null);
   
   // Check if we have valid cached data
   const cacheAge = now - calendarCache.timestamp;
-  const isCacheValid = calendarCache.data !== null && cacheAge < cacheTTL && !forceRefresh;
+  const isCacheValid = previousData !== null && cacheAge < cacheTTL && !forceRefresh;
   
   if (isCacheValid) {
     logger.info(logger.categories.SMART_MIRROR, `Returning cached calendar data (age: ${Math.floor(cacheAge / 1000)}s, TTL: ${cacheTTL / 1000}s)`);
+    const { eventsByUrl, ...cachedData } = previousData;
     return {
-      ...calendarCache.data,
+      ...cachedData,
       cached: true,
       cacheAge: Math.floor(cacheAge / 1000),
       lastFetch: new Date(calendarCache.timestamp).toISOString()
@@ -1257,10 +1272,11 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
   
   // Prevent rapid re-fetches on errors (backoff period defined by constant)
   const timeSinceLastAttempt = now - calendarCache.lastFetchAttempt;
-  if (timeSinceLastAttempt < CALENDAR_CACHE_BACKOFF_MS && calendarCache.data !== null && !forceRefresh) {
+  if (timeSinceLastAttempt < CALENDAR_CACHE_BACKOFF_MS && previousData !== null && !forceRefresh) {
     logger.warning(logger.categories.SMART_MIRROR, `Using stale cache due to recent fetch attempt (${Math.floor(timeSinceLastAttempt / 1000)}s ago)`);
+    const { eventsByUrl, ...cachedData } = previousData;
     return {
-      ...calendarCache.data,
+      ...cachedData,
       cached: true,
       stale: true,
       cacheAge: Math.floor(cacheAge / 1000),
@@ -1275,31 +1291,35 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
   
   const allEvents = [];
   const errors = [];
-  const fetchStatus = {};
+  const fetchStatus = Object.create(null);
+  const eventsByUrl = Object.create(null);
   
   for (let url of calendarUrls) {
     if (!url || url.trim() === '') continue;
     
     // Convert webcal:// to https:// for Apple Calendar feeds
-    url = url.trim().replace(/^webcal:\/\//i, 'https://');
+    url = url.trim().replace(/^webcals?:\/\//i, 'https://');
     
     try {
-      logger.info(logger.categories.SMART_MIRROR, `Fetching calendar from: ${url}`);
+      const parsedUrl = new URL(url);
+      if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+        throw new Error('Only HTTP and HTTPS protocols are supported.');
+      }
       
       // Prepare conditional request headers
       const headers = {};
-      if (calendarCache.etags[url]) {
-        headers['If-None-Match'] = calendarCache.etags[url];
-        logger.debug(logger.categories.SMART_MIRROR, `Using ETag for conditional request: ${calendarCache.etags[url]}`);
+      if (etags[url]) {
+        headers['If-None-Match'] = etags[url];
       }
-      if (calendarCache.lastModified[url]) {
-        headers['If-Modified-Since'] = calendarCache.lastModified[url];
-        logger.debug(logger.categories.SMART_MIRROR, `Using Last-Modified for conditional request: ${calendarCache.lastModified[url]}`);
+      if (lastModified[url]) {
+        headers['If-Modified-Since'] = lastModified[url];
       }
       
       const response = await axios.get(url, { 
         timeout: 10000,
         headers,
+        responseType: 'arraybuffer',
+        maxContentLength: MAX_CALENDAR_BYTES,
         validateStatus: (status) => {
           // Accept 200 (OK), 304 (Not Modified), and treat others as errors
           return status === 200 || status === 304;
@@ -1308,33 +1328,27 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
       
       // Handle 304 Not Modified - content hasn't changed
       if (response.status === 304) {
-        logger.info(logger.categories.SMART_MIRROR, `Calendar feed unchanged (304 Not Modified): ${url}`);
-        fetchStatus[url] = { status: 'not_modified', cached: true };
-        
-        // Use cached events for this URL if available
-        if (calendarCache.data && calendarCache.data.eventsByUrl && calendarCache.data.eventsByUrl[url]) {
-          allEvents.push(...calendarCache.data.eventsByUrl[url]);
-        }
+        const previousFeed = previousData?.eventsByUrl?.[url];
+        if (!previousFeed) throw new Error('Calendar returned 304 without cached feed data.');
+        eventsByUrl[url] = previousFeed;
+        allEvents.push(...previousFeed.events);
+        fetchStatus[url] = { status: 'not_modified', cached: true, parsedItems: previousFeed.parsedItems };
         continue;
       }
       
-      // Store ETag and Last-Modified for future requests
-      if (response.headers.etag) {
-        calendarCache.etags[url] = response.headers.etag;
-        logger.debug(logger.categories.SMART_MIRROR, `Stored ETag: ${response.headers.etag}`);
-      }
-      if (response.headers['last-modified']) {
-        calendarCache.lastModified[url] = response.headers['last-modified'];
-        logger.debug(logger.categories.SMART_MIRROR, `Stored Last-Modified: ${response.headers['last-modified']}`);
-      }
-      
-      const events = await ical.async.parseICS(response.data);
+      let data = Buffer.from(response.data);
+      if (data[0] === 0x1f && data[1] === 0x8b) data = gunzipSync(data, { maxOutputLength: MAX_CALENDAR_BYTES });
+      const events = await ical.async.parseICS(data.toString('utf8'));
+
+      if (response.headers.etag) etags[url] = response.headers.etag;
+      else delete etags[url];
+      if (response.headers['last-modified']) lastModified[url] = response.headers['last-modified'];
+      else delete lastModified[url];
       
       // Process events
-      const nowDate = new Date();
-      const upcomingEvents = [];
+      const feedEvents = [];
       
-      for (const [key, event] of Object.entries(events)) {
+      for (const event of Object.values(events)) {
         if (event.type === 'VEVENT') {
           const startDate = event.start ? new Date(event.start) : null;
           const endDate = event.end ? new Date(event.end) : null;
@@ -1347,31 +1361,27 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
                            endDate.getHours() === 0 &&
                            endDate.getMinutes() === 0);
           
-          // Only include future events (within next 30 days)
-          if (startDate && startDate > nowDate) {
-            const daysFromNow = Math.floor((startDate - nowDate) / (1000 * 60 * 60 * 24));
-            if (daysFromNow <= 30) {
-              upcomingEvents.push({
-                title: _extractICalStringValue(event.summary) || 'Untitled Event',
-                start: startDate.toISOString(),
-                end: endDate ? endDate.toISOString() : null,
-                location: _extractICalStringValue(event.location) || '',
-                description: _extractICalStringValue(event.description) || '',
-                daysFromNow,
-                isAllDay
-              });
-            }
+          if (startDate && !isNaN(startDate.getTime())) {
+            feedEvents.push({
+              title: _extractICalStringValue(event.summary) || 'Untitled Event',
+              start: startDate.toISOString(),
+              end: endDate && !isNaN(endDate.getTime()) ? endDate.toISOString() : null,
+              location: _extractICalStringValue(event.location) || '',
+              description: _extractICalStringValue(event.description) || '',
+              isAllDay
+            });
           }
         }
       }
       
-      allEvents.push(...upcomingEvents);
-      fetchStatus[url] = { status: 'success', eventCount: upcomingEvents.length };
-      logger.success(logger.categories.SMART_MIRROR, `Fetched ${upcomingEvents.length} upcoming events from calendar`);
+      eventsByUrl[url] = { events: feedEvents, parsedItems: Object.keys(events).length };
+      allEvents.push(...feedEvents);
+      fetchStatus[url] = { status: 'success', parsedItems: Object.keys(events).length };
+      logger.success(logger.categories.SMART_MIRROR, `Fetched ${feedEvents.length} events from calendar`);
       
       // Clear error state for this URL on success
-      if (calendarCache.errors[url]) {
-        delete calendarCache.errors[url];
+      if (cacheErrors[url]) {
+        delete cacheErrors[url];
       }
       
     } catch (err) {
@@ -1379,7 +1389,7 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
       logger.error(logger.categories.SMART_MIRROR, errorMsg);
       
       // Store error state
-      calendarCache.errors[url] = {
+      cacheErrors[url] = {
         message: err.message,
         timestamp: now,
         statusCode: err.response?.status
@@ -1392,44 +1402,51 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
         fetchStatus[url] = { status: 'error_cached', error: err.message, statusCode: err.response?.status };
         
         // Use cached events for this URL if available
-        if (calendarCache.data && calendarCache.data.eventsByUrl && calendarCache.data.eventsByUrl[url]) {
-          allEvents.push(...calendarCache.data.eventsByUrl[url]);
+        if (previousData?.eventsByUrl?.[url]) {
+          eventsByUrl[url] = previousData.eventsByUrl[url];
+          allEvents.push(...eventsByUrl[url].events);
+          fetchStatus[url].parsedItems = eventsByUrl[url].parsedItems;
         }
       } else {
         errors.push(errorMsg);
         fetchStatus[url] = { status: 'error', error: err.message };
       }
+      if (!eventsByUrl[url]) {
+        delete etags[url];
+        delete lastModified[url];
+      }
     }
   }
   
-  // Sort events by start date
-  allEvents.sort((a, b) => new Date(a.start) - new Date(b.start));
+  const futureEvents = allEvents.filter(event => new Date(event.start).getTime() > now)
+    .sort((a, b) => new Date(a.start) - new Date(b.start));
+  const upcomingEvents = futureEvents
+    .filter(event => new Date(event.start).getTime() < now + CALENDAR_WINDOW_DAYS * 86400000)
+    .map(event => ({ ...event, daysFromNow: Math.floor((new Date(event.start).getTime() - now) / 86400000) }));
+  for (const [url, feed] of Object.entries(eventsByUrl)) {
+    fetchStatus[url].eventCount = feed.events.filter(event => {
+      const start = new Date(event.start).getTime();
+      return start > now && start < now + CALENDAR_WINDOW_DAYS * 86400000;
+    }).length;
+  }
   
   // Apply keyword-based filters if configured
-  const filteredEvents = _applyEventFilters(allEvents, config.calendarEventFilters);
+  const filteredEvents = _applyEventFilters(upcomingEvents, config.calendarEventFilters);
   
   // Limit to 10 most recent events
   const limitedEvents = filteredEvents.slice(0, 10);
-  
-  // Build eventsByUrl map for future 304 handling
-  // NOTE: This is a simplified implementation that stores all events for each URL.
-  // This means when a feed returns 304 Not Modified, we use all previously cached events,
-  // not just the ones that came from that specific feed. This works well enough for most
-  // use cases but could lead to duplicate events if multiple feeds have overlapping events.
-  // A more sophisticated implementation would track which events came from which feed,
-  // but that would require significant additional complexity and memory overhead.
-  const eventsByUrl = {};
-  for (let url of calendarUrls) {
-    url = url.trim().replace(/^webcal:\/\//i, 'https://');
-    if (url) {
-      eventsByUrl[url] = allEvents; // Store all events for simplicity
-    }
-  }
   
   // Update cache
   const result = {
     success: true,
     events: limitedEvents,
+    calendarSummary: {
+      parsedItems: Object.values(eventsByUrl).reduce((sum, feed) => sum + feed.parsedItems, 0),
+      upcoming: upcomingEvents.length,
+      shown: limitedEvents.length,
+      windowDays: CALENDAR_WINDOW_DAYS,
+      nextEventDate: futureEvents[0]?.start || null
+    },
     errors: errors.length > 0 ? errors : null,
     fetchStatus,
     cached: false,
@@ -1441,6 +1458,10 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
     eventsByUrl // Store for 304 handling
   };
   calendarCache.timestamp = now;
+  calendarCache.key = cacheKey;
+  calendarCache.etags = etags;
+  calendarCache.lastModified = lastModified;
+  calendarCache.errors = cacheErrors;
   
   logger.success(logger.categories.SMART_MIRROR, `Calendar cache updated with ${limitedEvents.length} events`);
   
@@ -1834,20 +1855,22 @@ function getCalendarCacheStatus() {
   const config = loadConfig();
   const cacheTTL = (config.calendarCacheTTL || DEFAULT_CALENDAR_CACHE_TTL) * 1000;
   const now = Date.now();
-  const cacheAge = calendarCache.timestamp > 0 ? now - calendarCache.timestamp : null;
-  const isValid = calendarCache.data !== null && cacheAge < cacheTTL;
+  const hasData = calendarCache.data !== null &&
+    calendarCache.key === calendarCacheKey(config.widgets?.calendar?.calendarUrls || [], config.calendarEventFilters);
+  const cacheAge = hasData ? now - calendarCache.timestamp : null;
+  const isValid = hasData && cacheAge < cacheTTL;
   
   return {
     enabled: true,
-    lastFetch: calendarCache.timestamp > 0 ? new Date(calendarCache.timestamp).toISOString() : null,
+    lastFetch: hasData ? new Date(calendarCache.timestamp).toISOString() : null,
     cacheAge: cacheAge !== null ? Math.floor(cacheAge / 1000) : null,
     cacheTTL: cacheTTL / 1000,
     isValid,
-    hasData: calendarCache.data !== null,
-    eventCount: calendarCache.data?.events?.length || 0,
-    errors: calendarCache.errors,
-    etags: Object.keys(calendarCache.etags).length,
-    lastModified: Object.keys(calendarCache.lastModified).length
+    hasData,
+    eventCount: hasData ? calendarCache.data.events.length : 0,
+    errors: hasData ? calendarCache.errors : {},
+    etags: hasData ? Object.keys(calendarCache.etags).length : 0,
+    lastModified: hasData ? Object.keys(calendarCache.lastModified).length : 0
   };
 }
 
@@ -2561,6 +2584,7 @@ async function testCalendarFeed(feedUrls) {
   const results = [];
   let successCount = 0;
   let errorCount = 0;
+  const calendarResult = await fetchCalendarEvents(feedUrls);
   
   for (const url of feedUrls) {
     const trimmedUrl = url.trim();
@@ -2599,72 +2623,23 @@ async function testCalendarFeed(feedUrls) {
       continue;
     }
     
-    try {
-      logger.info(logger.categories.SMART_MIRROR, `Testing calendar feed: ${finalUrl}`);
-      const response = await axios.get(finalUrl, { 
-        timeout: 10000,
-        headers: {
-          'User-Agent': 'Local-Server-Site-Pusher/1.0'
-        }
+    const status = calendarResult.fetchStatus?.[finalUrl];
+    if (status && (status.status === 'success' || status.status === 'not_modified')) {
+      results.push({
+        url: trimmedUrl,
+        success: true,
+        message: `Parsed ${status.parsedItems} items.`,
+        eventCount: status.parsedItems
       });
-      
-      if (response.status === 200 && response.data) {
-        // Try to parse the iCal data
-        const events = await ical.async.parseICS(response.data);
-        const eventCount = Object.keys(events).length;
-        
-        logger.success(logger.categories.SMART_MIRROR, `Calendar feed test successful: ${finalUrl} (${eventCount} items)`);
-        results.push({
-          url: trimmedUrl,
-          success: true,
-          message: `Successfully fetched calendar feed with ${eventCount} items.`,
-          eventCount
-        });
-        successCount++;
-      } else {
-        results.push({
-          url: trimmedUrl,
-          success: false,
-          error: 'Unexpected Response',
-          message: `Received HTTP ${response.status} from the server.`
-        });
-        errorCount++;
-      }
-    } catch (err) {
-      logger.error(logger.categories.SMART_MIRROR, `Calendar feed test failed for ${finalUrl}: ${err.message}`);
-      
-      let errorMessage = 'Failed to fetch calendar feed.';
-      let errorType = 'Connection Failed';
-      
-      if (err.response) {
-        if (err.response.status === 401) {
-          errorType = 'Unauthorized';
-          errorMessage = 'Authentication required. The calendar feed requires valid credentials.';
-        } else if (err.response.status === 403) {
-          errorType = 'Access Denied';
-          errorMessage = 'Access to the calendar feed is forbidden. Check permissions.';
-        } else if (err.response.status === 404) {
-          errorType = 'Not Found';
-          errorMessage = 'Calendar feed not found at this URL.';
-        } else if (err.response.status >= 500) {
-          errorType = 'Server Error';
-          errorMessage = 'The calendar server is currently unavailable.';
-        } else {
-          errorMessage = `Received error ${err.response.status} from the server.`;
-        }
-      } else if (err.code === 'ENOTFOUND' || err.code === 'ECONNREFUSED') {
-        errorType = 'Cannot Reach Server';
-        errorMessage = 'Could not connect to the calendar server.';
-      } else if (err.code === 'ETIMEDOUT' || err.code === 'ECONNABORTED') {
-        errorType = 'Connection Timeout';
-        errorMessage = 'Connection timed out while fetching the calendar feed.';
-      }
-      
+      successCount++;
+    } else {
       results.push({
         url: trimmedUrl,
         success: false,
-        error: errorType,
-        message: errorMessage
+        error: 'Connection Failed',
+        message: status?.status === 'error_cached'
+          ? 'Feed unavailable; cached events are being shown.'
+          : 'Failed to fetch calendar feed.'
       });
       errorCount++;
     }
@@ -2679,6 +2654,7 @@ async function testCalendarFeed(feedUrls) {
     success: overallSuccess,
     message,
     results,
+    calendarSummary: calendarResult.calendarSummary,
     summary: {
       total: successCount + errorCount,
       successful: successCount,
