@@ -104,6 +104,8 @@ async function main() {
     const invalid = await smartMirror.testCalendarFeed(['ftp://invalid.example/calendar', `${base}/missing`]);
     assert.strictEqual(invalid.success, false);
     assert.strictEqual(invalid.summary.failed, 2);
+    const invalidKey = await smartMirror.fetchCalendarEvents(['__proto__']);
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(invalidKey.fetchStatus, '__proto__'), true);
 
     testConfig.calendarEventFilters = { enabled: false, rules: [] };
     const changedFilters = await smartMirror.fetchCalendarEvents(urls);

@@ -1251,9 +1251,9 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
   const cacheKey = calendarCacheKey(calendarUrls, config.calendarEventFilters);
   const sameCache = calendarCache.key === cacheKey;
   const previousData = sameCache ? calendarCache.data : null;
-  const etags = sameCache ? { ...calendarCache.etags } : {};
-  const lastModified = sameCache ? { ...calendarCache.lastModified } : {};
-  const cacheErrors = sameCache ? { ...calendarCache.errors } : {};
+  const etags = Object.assign(Object.create(null), sameCache ? calendarCache.etags : null);
+  const lastModified = Object.assign(Object.create(null), sameCache ? calendarCache.lastModified : null);
+  const cacheErrors = Object.assign(Object.create(null), sameCache ? calendarCache.errors : null);
   
   // Check if we have valid cached data
   const cacheAge = now - calendarCache.timestamp;
@@ -1291,8 +1291,8 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
   
   const allEvents = [];
   const errors = [];
-  const fetchStatus = {};
-  const eventsByUrl = {};
+  const fetchStatus = Object.create(null);
+  const eventsByUrl = Object.create(null);
   
   for (let url of calendarUrls) {
     if (!url || url.trim() === '') continue;
