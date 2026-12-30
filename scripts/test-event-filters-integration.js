@@ -66,7 +66,8 @@ try {
   
   logTest(
     'Filter applied in fetchCalendarEvents',
-    moduleContent.includes('_applyEventFilters(allEvents') || 
+    moduleContent.includes('_applyEventFilters(upcomingEvents') ||
+    moduleContent.includes('_applyEventFilters(allEvents') ||
     moduleContent.includes('_applyEventFilters(filteredEvents'),
     'Filter is called during event fetching'
   );

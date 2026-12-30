@@ -1855,7 +1855,7 @@
         // Update calendar widget
         async function updateCalendarWidget(content, widgetConfig) {
             try {
-                const response = await fetch('/api/smart-mirror/calendar');
+                const response = await fetch('/api/smart-mirror/calendar', { cache: 'no-store' });
                 const data = await response.json();
                 
                 // Clear content

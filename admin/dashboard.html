@@ -17271,6 +17271,19 @@
             if (result.message) {
                 html += `<div class="test-result-message">${escapeHtml(result.message)}</div>`;
             }
+
+            if (result.calendarSummary) {
+                const summary = result.calendarSummary;
+                const nextEvent = summary.nextEventDate
+                    ? new Date(summary.nextEventDate).toLocaleString()
+                    : 'None found';
+                html += `<div class="test-result-details">
+                    <div>Parsed items: ${summary.parsedItems}</div>
+                    <div>Upcoming within ${summary.windowDays} days: ${summary.upcoming}</div>
+                    <div>Shown after filters (maximum 10): ${summary.shown}</div>
+                    <div>Next future event before filters: ${escapeHtml(nextEvent)}</div>
+                </div>`;
+            }
             
             // Add detailed results for multi-feed tests (calendar, news)
             if (result.results && Array.isArray(result.results)) {

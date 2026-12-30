@@ -152,14 +152,15 @@ The `/api/smart-mirror/calendar` endpoint now includes cache metadata:
 
 ### 6. HTTP Cache Headers
 
-The endpoint now sets proper HTTP caching headers:
+The endpoint disables browser caching so configuration changes are visible on the next request:
 
 ```
-Cache-Control: public, max-age=600
-Expires: <timestamp>
+Cache-Control: no-store
 ```
 
-This allows browser-level caching in addition to server-side caching.
+The server-side cache still respects the configured TTL and is keyed by the feed list and event filters.
+
+The admin feed test reports parsed ICS items (including non-events), future events within the next 30 days, and the number shown after filters and the 10-event limit. The next future event date is reported before filtering, even when it falls outside the display window. Results use the same server cache as the mirror.
 
 ## Configuration
 
