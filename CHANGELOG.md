@@ -9,6 +9,19 @@ All notable changes to this project will be documented in this file.
 - **Improved Flight Validation Logging**: Added detailed logging to track API key usage and presence during flight validation operations for easier debugging.
 - **Enhanced Error Messages**: Flight validation errors now provide more specific and actionable guidance, directing users to Smart Mirror settings when API key issues occur.
 
+## [2.34.24] - 2026-12-30
+
+### Patch Update
+- Automated version bump based on recent changes
+- Changes included:
+  - Merge pull request #759 from spospordo/copilot/fix-calendar-events-display
+  - Harden URL-keyed calendar cache maps
+  - Align calendar cache status with current configuration
+  - Preserve calendar feed status and clarify validation
+  - Align calendar validation with displayed events
+  - Initial plan
+
+
 ## [2.34.23] - 2026-12-30
 
 ### Patch Update
