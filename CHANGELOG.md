@@ -9,6 +9,17 @@ All notable changes to this project will be documented in this file.
 - **Improved Flight Validation Logging**: Added detailed logging to track API key usage and presence during flight validation operations for easier debugging.
 - **Enhanced Error Messages**: Flight validation errors now provide more specific and actionable guidance, directing users to Smart Mirror settings when API key issues occur.
 
+## [2.34.21] - 2026-12-30
+
+### Patch Update
+- Automated version bump based on recent changes
+- Changes included:
+  - Merge pull request #753 from spospordo/copilot/fix-temp-change-fires
+  - Apply remaining changes
+  - Bin OpenWeather forecast by local day to fix noisy Temp Change alerts
+  - Initial plan
+
+
 ## [2.34.20] - 2026-12-28
 
 ### Patch Update
