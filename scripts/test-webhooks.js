@@ -7,6 +7,10 @@
 
 const http = require('http');
 const https = require('https');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFileSync } = require('child_process');
 
 const PORT = process.env.PORT || 3000;
 const HOST = 'localhost';
@@ -212,7 +216,7 @@ async function testGetWebhooks() {
         const response = await makeRequest('GET', '/admin/api/webhooks');
 
         if (response.status === 200 && response.data.success) {
-            const webhooks = response.data.webhooks;
+            const webhooks = response.data.webhooks.filter(w => w.name !== 'Redeploy LSSP');
             console.log(`✅ Successfully retrieved webhooks: ${webhooks.length} webhooks`);
             
             // Store the first webhook ID for later tests
@@ -348,7 +352,7 @@ async function testGetWebhooksAfterDelete() {
         const response = await makeRequest('GET', '/admin/api/webhooks');
 
         if (response.status === 200 && response.data.success) {
-            const webhooks = response.data.webhooks;
+            const webhooks = response.data.webhooks.filter(w => w.name !== 'Redeploy LSSP');
             console.log(`✅ Successfully retrieved webhooks: ${webhooks.length} webhooks`);
             console.log(`   Expected: 1 webhook remaining (high impact)\n`);
             return webhooks.length === 1;
@@ -386,6 +390,65 @@ async function testInvalidWebhookUrl() {
     }
 }
 
+// Create a webhook, trigger it, then delete it
+async function createAndTrigger(name, url, insecure) {
+    await makeRequest('POST', '/admin/api/webhooks', { name, url, insecure });
+    const list = await makeRequest('GET', '/admin/api/webhooks');
+    const webhook = list.data.webhooks.find(w => w.name === name);
+    if (!webhook) return { saved: false };
+    const response = await makeRequest('POST', `/admin/api/webhooks/${webhook.id}/trigger`, {});
+    await makeRequest('DELETE', `/admin/api/webhooks/${webhook.id}`);
+    return { saved: true, insecure: webhook.insecure, ...response.data };
+}
+
+// Test: Self-signed HTTPS targets, real errors and URL validation
+async function testSelfSignedWebhooks() {
+    console.log('🧪 Test: Self-signed HTTPS webhooks and error messages (requires openssl)');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'webhook-test-'));
+    let server;
+    try {
+        execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+            '-subj', '/CN=localhost', '-keyout', path.join(dir, 'key.pem'), '-out', path.join(dir, 'cert.pem')], { stdio: 'ignore' });
+        server = https.createServer({
+            key: fs.readFileSync(path.join(dir, 'key.pem')),
+            cert: fs.readFileSync(path.join(dir, 'cert.pem'))
+        }, (req, res) => {
+            res.writeHead(req.url === '/redirect' ? 302 : 200, { Location: 'https://example.com/' });
+            res.end('ok');
+        });
+        await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+        const base = `https://127.0.0.1:${server.address().port}`;
+
+        const trusted = await createAndTrigger('Self-signed insecure', base, true);
+        const byName = await createAndTrigger('Self-signed by name', base.replace('127.0.0.1', 'localhost'), true);
+        const untrusted = await createAndTrigger('Self-signed verified', base, false);
+        const redirect = await createAndTrigger('Self-signed redirect', `${base}/redirect`, true);
+        const publicTarget = await createAndTrigger('Public insecure', 'https://192.0.2.1/hook', true);
+        const badProtocol = await createAndTrigger('Bad protocol', 'ftp://127.0.0.1/hook', false);
+        await new Promise(resolve => server.close(resolve));
+        const refused = await createAndTrigger('Refused', base, true);
+
+        const checks = {
+            'insecure trigger succeeds': trusted.success && trusted.status === 200,
+            'insecure hostname trigger succeeds': byName.success === true,
+            'verified trigger reports certificate': /Certificate not trusted/.test(untrusted.error) && untrusted.insecure === false,
+            'redirect is not followed': redirect.status === 302,
+            'public insecure target rejected': publicTarget.code === 'ERR_INSECURE_PUBLIC_TARGET',
+            'non-http URL rejected': badProtocol.saved === false,
+            'refused connection reported': refused.code === 'ECONNREFUSED'
+        };
+        Object.entries(checks).forEach(([label, ok]) => console.log(`   ${ok ? '✅' : '❌'} ${label}`));
+        console.log();
+        return Object.values(checks).every(Boolean);
+    } catch (err) {
+        console.log('❌ Error:', err.message);
+        return false;
+    } finally {
+        if (server && server.listening) server.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+}
+
 // Run all tests
 async function runTests() {
     console.log('========================================');
@@ -410,6 +473,8 @@ async function runTests() {
     results.push({ name: 'Delete webhook', result: await testDeleteWebhook() });
     results.push({ name: 'Verify deletion', result: await testGetWebhooksAfterDelete() });
     results.push({ name: 'Invalid URL rejection', result: await testInvalidWebhookUrl() });
+
+    results.push({ name: 'Self-signed and error handling', result: await testSelfSignedWebhooks() });
 
     // Print summary
     console.log('========================================');
