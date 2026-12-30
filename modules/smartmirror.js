@@ -1916,6 +1916,40 @@ async function fetchWeather(apiKey, location, units = 'imperial') {
   }
 }
 
+// Calendar date ('YYYY-MM-DD') at a location that is offsetSec seconds from UTC
+function getLocalDateKey(timestampMs, offsetSec = 0) {
+  return new Date(timestampMs + offsetSec * 1000).toISOString().split('T')[0];
+}
+
+// Whole calendar days from the location's local today to a forecast date key
+function getDaysFromToday(dateKey, offsetSec = 0) {
+  const todayKey = getLocalDateKey(Date.now(), offsetSec);
+  return Math.round((Date.parse(dateKey) - Date.parse(todayKey)) / (1000 * 60 * 60 * 24));
+}
+
+// Find day-to-day high temperature changes of at least `threshold` in date-sorted days
+function findTempChanges(days, threshold) {
+  const changeDays = [];
+  for (let i = 1; i < days.length; i++) {
+    const prevDay = days[i - 1];
+    const currDay = days[i];
+    const change = currDay.tempHigh - prevDay.tempHigh;
+    if (Math.abs(change) >= threshold) {
+      changeDays.push({
+        daysFromNow: currDay.daysFromNow,
+        date: currDay.date,
+        dayName: currDay.dayName || 'Unknown',
+        tempHigh: currDay.tempHigh,
+        prevTempHigh: prevDay.tempHigh,
+        change: Math.round(change),
+        direction: change > 0 ? 'up' : 'down',
+        threshold
+      });
+    }
+  }
+  return changeDays;
+}
+
 // Fetch weather forecast from OpenWeatherMap
 async function fetchForecast(apiKey, location, days = 5, units = 'imperial') {
   logger.debug(logger.categories.SMART_MIRROR, `Fetching ${days}-day forecast (units: ${units})`);
@@ -1940,12 +1974,18 @@ async function fetchForecast(apiKey, location, days = 5, units = 'imperial') {
     const response = await axios.get(url, { timeout: 10000 });
     const data = response.data;
     
-    // Group forecast by day and get daily summary
+    // Offset of the forecast location from UTC, in seconds
+    let offsetSec = data.city.timezone;
+    if (typeof offsetSec !== 'number') {
+      logger.warning(logger.categories.SMART_MIRROR, 'Forecast response has no timezone offset; grouping days by UTC');
+      offsetSec = 0;
+    }
+    
+    // Group forecast by the location's local day and get daily summary
     const dailyForecasts = {};
     
     data.list.forEach(item => {
-      const date = new Date(item.dt * 1000);
-      const dateKey = date.toISOString().split('T')[0];
+      const dateKey = getLocalDateKey(item.dt * 1000, offsetSec);
       
       if (!dailyForecasts[dateKey]) {
         dailyForecasts[dateKey] = {
@@ -1991,7 +2031,7 @@ async function fetchForecast(apiKey, location, days = 5, units = 'imperial') {
         
         return {
           date: dateKey,
-          dayName: new Date(dateKey).toLocaleDateString('en-US', { weekday: 'short' }),
+          dayName: new Date(dateKey).toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' }),
           tempHigh: tempMax,
           tempLow: tempMin,
           condition,
@@ -2008,7 +2048,8 @@ async function fetchForecast(apiKey, location, days = 5, units = 'imperial') {
       location: data.city.name,
       country: data.city.country,
       days: forecastDays,
-      units
+      units,
+      timezone: offsetSec
     };
   } catch (err) {
     const errorMsg = `Failed to fetch forecast: ${err.response?.data?.message || err.message}`;
@@ -3669,6 +3710,9 @@ module.exports = {
   fetchCalendarRegionNews,
   fetchWeather,
   fetchForecast,
+  getLocalDateKey,
+  getDaysFromToday,
+  findTempChanges,
   fetchWeatherForDate,
   fetchAirQuality,
   fetchHomeAssistantMedia,

@@ -149,16 +149,83 @@ if (serverContent.match(otherWeatherPattern)) {
     console.log('  ⚠️  Pattern may differ from other endpoints (verify manually)');
 }
 
-// Summary
-console.log('\n' + '='.repeat(60));
-if (allTestsPassed) {
-    console.log('✅ All tests passed! Weather detection fix is correct.\n');
-    console.log('Expected behavior:');
-    console.log('  • Party weather works when EITHER weather OR forecast widget has API key');
-    console.log('  • No false "not enabled" warnings');
-    console.log('  • Error only shows when API key/location truly missing');
-    process.exit(0);
-} else {
-    console.log('❌ Some tests failed. Review the code above.\n');
-    process.exit(1);
+// Tests 6-8: local-day forecast binning and Temp Change stability
+async function testForecastBinning() {
+    const axios = require('axios');
+    const smartMirror = require('../modules/smartmirror');
+
+    const offsetSec = -8 * 3600; // Los Angeles (PST)
+    const now = Date.parse('2026-12-29T03:00:00Z'); // 19:00 on 12-28 local, already 12-29 in UTC
+    const realGet = axios.get;
+    const realNow = Date.now;
+
+    // 5-day / 3-hour series whose local daily highs are `highs`, peaking at 13:00 local
+    const fetchSeries = async (highs) => {
+        const list = Array.from({ length: 40 }, (_, i) => {
+            const dt = now / 1000 + i * 3 * 3600;
+            const local = new Date((dt + offsetSec) * 1000);
+            const day = Math.floor((local - Date.parse('2026-12-28T00:00:00Z')) / 86400000);
+            const temp = highs[day] - Math.abs(local.getUTCHours() - 13);
+            return { dt, main: { temp, humidity: 50 }, weather: [{ main: 'Clear', icon: '01d' }], wind: { speed: 1 } };
+        });
+        axios.get = async () => ({ data: { list, city: { name: 'Los Angeles', country: 'US', timezone: offsetSec } } });
+        return smartMirror.fetchForecast('test-key', 'Los Angeles', 6, 'imperial');
+    };
+
+    const check = (passed, message) => {
+        console.log(`  ${passed ? '✅' : '❌'} ${message}`);
+        if (!passed) allTestsPassed = false;
+    };
+
+    const changes = (result) => smartMirror.findTempChanges(
+        result.days.filter(day => {
+            const daysFromNow = smartMirror.getDaysFromToday(day.date, result.timezone);
+            return daysFromNow >= 0 && daysFromNow <= 3;
+        }),
+        10
+    );
+
+    try {
+        Date.now = () => now;
+
+        console.log('\n✓ Test 6: Checking forecast is binned by local day...');
+        const stable = await fetchSeries([68, 60, 69, 61, 70, 62]);
+        check(stable.timezone === offsetSec, 'Returns the timezone offset');
+        check(stable.days[0].date === '2026-12-28' && stable.days[0].dayName === 'Mon',
+            'Local today has a bucket with the matching day name');
+        check(stable.days.slice(1, 5).map(day => day.tempHigh).join() === '60,69,61,70',
+            'Each full day high is the max of its own local slots');
+
+        console.log('\n✓ Test 7: Checking a stable 60-70°F week raises no alerts...');
+        const week = await fetchSeries([68, 61, 69, 62, 70, 63]);
+        check(changes(week).length === 0, 'Zero alerts at the 10° threshold');
+
+        console.log('\n✓ Test 8: Checking a single swing raises one alert...');
+        const swing = await fetchSeries([68, 66, 54, 55, 56, 57]);
+        const alerts = changes(swing);
+        check(alerts.length === 1 && alerts[0].date === '2026-12-30' && alerts[0].change === -12,
+            'Exactly one alert, on the day of the swing');
+    } finally {
+        axios.get = realGet;
+        Date.now = realNow;
+    }
 }
+
+testForecastBinning().catch(err => {
+    console.log(`  ❌ Forecast binning tests threw: ${err.message}`);
+    allTestsPassed = false;
+}).then(() => {
+    // Summary
+    console.log('\n' + '='.repeat(60));
+    if (allTestsPassed) {
+        console.log('✅ All tests passed! Weather detection fix is correct.\n');
+        console.log('Expected behavior:');
+        console.log('  • Party weather works when EITHER weather OR forecast widget has API key');
+        console.log('  • No false "not enabled" warnings');
+        console.log('  • Error only shows when API key/location truly missing');
+        process.exit(0);
+    } else {
+        console.log('❌ Some tests failed. Review the code above.\n');
+        process.exit(1);
+    }
+});
