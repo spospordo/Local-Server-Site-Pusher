@@ -1344,7 +1344,7 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
       // Process events
       const feedEvents = [];
       
-      for (const [key, event] of Object.entries(events)) {
+      for (const event of Object.values(events)) {
         if (event.type === 'VEVENT') {
           const startDate = event.start ? new Date(event.start) : null;
           const endDate = event.end ? new Date(event.end) : null;
@@ -1357,16 +1357,15 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
                            endDate.getHours() === 0 &&
                            endDate.getMinutes() === 0);
           
-          // Only include future events (within next 30 days)
           if (startDate && !isNaN(startDate.getTime())) {
-              feedEvents.push({
-                title: _extractICalStringValue(event.summary) || 'Untitled Event',
-                start: startDate.toISOString(),
-                end: endDate && !isNaN(endDate.getTime()) ? endDate.toISOString() : null,
-                location: _extractICalStringValue(event.location) || '',
-                description: _extractICalStringValue(event.description) || '',
-                isAllDay
-              });
+            feedEvents.push({
+              title: _extractICalStringValue(event.summary) || 'Untitled Event',
+              start: startDate.toISOString(),
+              end: endDate && !isNaN(endDate.getTime()) ? endDate.toISOString() : null,
+              location: _extractICalStringValue(event.location) || '',
+              description: _extractICalStringValue(event.description) || '',
+              isAllDay
+            });
           }
         }
       }
@@ -1408,6 +1407,10 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
         errors.push(errorMsg);
         fetchStatus[url] = { status: 'error', error: err.message };
       }
+      if (!eventsByUrl[url]) {
+        delete etags[url];
+        delete lastModified[url];
+      }
     }
   }
   
@@ -1416,6 +1419,12 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
   const upcomingEvents = futureEvents
     .filter(event => new Date(event.start).getTime() < now + CALENDAR_WINDOW_DAYS * 86400000)
     .map(event => ({ ...event, daysFromNow: Math.floor((new Date(event.start).getTime() - now) / 86400000) }));
+  for (const [url, feed] of Object.entries(eventsByUrl)) {
+    fetchStatus[url].eventCount = feed.events.filter(event => {
+      const start = new Date(event.start).getTime();
+      return start > now && start < now + CALENDAR_WINDOW_DAYS * 86400000;
+    }).length;
+  }
   
   // Apply keyword-based filters if configured
   const filteredEvents = _applyEventFilters(upcomingEvents, config.calendarEventFilters);
