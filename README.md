@@ -228,6 +228,15 @@ If a link is suspected to be compromised:
 
 For detailed implementation and regression tests, see [MEDICATION_ACCESS_LINKS.md](MEDICATION_ACCESS_LINKS.md).
 
+## Dashboard Webhooks
+
+Configure outbound webhooks on the admin **Webhooks** page (`/admin/webhooks`); URLs are stored encrypted. **Trigger** sends one POST and reports the HTTP status or the reason it failed.
+
+- **Redeploy LSSP**: a high-impact entry added once on startup with no URL. Edit it and enter your redeploy webhook URL.
+- **Allow self-signed certificate**: off by default (on for the seeded entry). Skips certificate verification for that webhook only, and only when the target resolves to loopback or LAN addresses. Redirects and proxies are not followed.
+- **One webhook = one request.** The redeploy webhook only redeploys the stack; it does not restart the mirror kiosk (`lightdm`). Do that separately, or have your redeploy hook do it.
+- Inside a container, `localhost` is the container itself and `*.local` names may not resolve; use the host's LAN IP.
+
 ## API Endpoints
 
 ### Status Endpoint (for integrations)

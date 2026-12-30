@@ -324,6 +324,12 @@
                             <label for="webhookHighImpact">High Impact (requires confirmation before triggering)</label>
                         </div>
                     </div>
+                    <div class="form-group">
+                        <div class="checkbox-group">
+                            <input type="checkbox" id="webhookInsecure">
+                            <label for="webhookInsecure">Allow self-signed certificate (loopback/LAN targets only)</label>
+                        </div>
+                    </div>
                     <div style="display: flex; gap: 1rem;">
                         <button type="submit" class="btn">Save Webhook</button>
                         <button type="button" class="btn btn-secondary" id="cancelEditBtn" style="display: none;">Cancel</button>
@@ -435,7 +441,7 @@
                             ${escapeHtml(webhook.name)}
                             ${webhook.highImpact ? '<span class="webhook-badge badge-high-impact">HIGH IMPACT</span>' : ''}
                         </div>
-                        <div class="webhook-url">${escapeHtml(webhook.url)}</div>
+                        <div class="webhook-url">${escapeHtml(webhook.url || 'URL not configured - click Edit to add it')}</div>
                     </div>
                     <div class="webhook-actions">
                         <button class="btn btn-small ${webhook.highImpact ? 'btn-warning' : ''}" onclick="triggerWebhook('${webhook.id}')">
@@ -460,12 +466,13 @@
             const name = document.getElementById('webhookName').value.trim();
             const url = document.getElementById('webhookUrl').value.trim();
             const highImpact = document.getElementById('webhookHighImpact').checked;
+            const insecure = document.getElementById('webhookInsecure').checked;
             
             try {
                 const response = await fetch('/admin/api/webhooks', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ id: id || undefined, name, url, highImpact })
+                    body: JSON.stringify({ id: id || undefined, name, url, highImpact, insecure })
                 });
                 
                 const result = await response.json();
@@ -492,6 +499,7 @@
             document.getElementById('webhookName').value = webhook.name;
             document.getElementById('webhookUrl').value = webhook.url;
             document.getElementById('webhookHighImpact').checked = webhook.highImpact;
+            document.getElementById('webhookInsecure').checked = webhook.insecure === true;
             document.getElementById('cancelEditBtn').style.display = 'inline-block';
             
             // Scroll to form

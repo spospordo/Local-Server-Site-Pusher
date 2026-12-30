@@ -9538,7 +9538,7 @@
                             ${escapeHtml(webhook.name)}
                             ${webhook.highImpact ? '<span class="webhook-badge badge-high-impact">HIGH IMPACT</span>' : ''}
                         </div>
-                        <div class="webhook-url">${escapeHtml(webhook.url)}</div>
+                        <div class="webhook-url">${escapeHtml(webhook.url || 'URL not configured - add it under Manage Webhooks')}</div>
                     </div>
                     <div class="webhook-actions">
                         <button class="btn btn-small ${webhook.highImpact ? 'btn-warning' : ''}" onclick="triggerDashboardWebhook('${webhook.id}')">

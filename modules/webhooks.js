@@ -8,12 +8,24 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const dns = require('dns');
+const https = require('https');
+const net = require('net');
 const axios = require('axios');
 const logger = require('./logger');
+const { isLocalNetworkAddress } = require('./ai-mcp');
 
 const CONFIG_DIR = path.join(__dirname, '..', 'config');
 const WEBHOOKS_FILE = path.join(CONFIG_DIR, 'webhooks-config.json.enc');
 const ENCRYPTION_KEY = process.env.ENCRYPTION_KEY || 'default-webhook-key-change-in-production';
+const SEED_MARKER_FILE = path.join(CONFIG_DIR, '.webhooks-redeploy-seeded');
+const REDEPLOY_WEBHOOK_NAME = 'Redeploy LSSP';
+
+const CERTIFICATE_ERROR_CODES = new Set([
+  'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'CERT_UNTRUSTED',
+  'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'ERR_TLS_CERT_ALTNAME_INVALID'
+]);
 
 /**
  * Encrypt data using AES-256-CBC
@@ -42,17 +54,21 @@ function decrypt(text) {
 }
 
 /**
+ * Read webhooks from encrypted file, throwing if it cannot be decrypted
+ */
+function readWebhooks() {
+  if (!fs.existsSync(WEBHOOKS_FILE)) {
+    return [];
+  }
+  return JSON.parse(decrypt(fs.readFileSync(WEBHOOKS_FILE, 'utf8')));
+}
+
+/**
  * Load webhooks from encrypted file
  */
 function loadWebhooks() {
   try {
-    if (!fs.existsSync(WEBHOOKS_FILE)) {
-      return [];
-    }
-    
-    const encryptedData = fs.readFileSync(WEBHOOKS_FILE, 'utf8');
-    const decryptedData = decrypt(encryptedData);
-    const webhooks = JSON.parse(decryptedData);
+    const webhooks = readWebhooks();
     
     logger.log('Loaded webhooks from encrypted storage', 'WEBHOOKS');
     return webhooks;
@@ -112,11 +128,7 @@ function saveWebhook(webhookData) {
     }
     
     // Validate URL format
-    try {
-      new URL(webhookData.url);
-    } catch (e) {
-      throw new Error('Invalid webhook URL format');
-    }
+    parseWebhookUrl(webhookData.url);
     
     if (webhookData.id) {
       // Update existing webhook
@@ -127,6 +139,7 @@ function saveWebhook(webhookData) {
           name: webhookData.name,
           url: webhookData.url,
           highImpact: webhookData.highImpact || false,
+          insecure: webhookData.insecure === true,
           updatedAt: new Date().toISOString()
         };
         logger.log(`Updated webhook: ${webhookData.name} (${webhookData.id})`, 'WEBHOOKS');
@@ -140,6 +153,7 @@ function saveWebhook(webhookData) {
         name: webhookData.name,
         url: webhookData.url,
         highImpact: webhookData.highImpact || false,
+        insecure: webhookData.insecure === true,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
       };
@@ -180,6 +194,118 @@ function deleteWebhook(id) {
 }
 
 /**
+ * Add the "Redeploy LSSP" entry once, with no URL, for the operator to fill in.
+ * A marker file keeps it from coming back after being deleted.
+ */
+function seedRedeployWebhook() {
+  try {
+    if (fs.existsSync(SEED_MARKER_FILE)) {
+      return;
+    }
+    
+    // Throws rather than overwriting a file that cannot be decrypted
+    const webhooks = readWebhooks();
+    if (!webhooks.some(w => w.name === REDEPLOY_WEBHOOK_NAME)) {
+      webhooks.push({
+        id: crypto.randomBytes(8).toString('hex'),
+        name: REDEPLOY_WEBHOOK_NAME,
+        url: '',
+        highImpact: true,
+        insecure: true,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      });
+      if (!saveWebhooks(webhooks)) {
+        return;
+      }
+    }
+    
+    fs.mkdirSync(CONFIG_DIR, { recursive: true });
+    fs.writeFileSync(SEED_MARKER_FILE, new Date().toISOString(), 'utf8');
+  } catch (error) {
+    logger.error(`Failed to seed redeploy webhook: ${error.message}`, 'WEBHOOKS');
+  }
+}
+
+/**
+ * Parse a webhook URL, allowing only http and https
+ */
+function parseWebhookUrl(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch (e) {
+    throw new Error('Invalid webhook URL format');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Webhook URL must use http or https');
+  }
+  return parsed;
+}
+
+function insecureTargetError() {
+  return Object.assign(
+    new Error('Self-signed certificates are only allowed for loopback or LAN targets'),
+    { code: 'ERR_INSECURE_PUBLIC_TARGET' }
+  );
+}
+
+/**
+ * DNS lookup that only resolves to loopback/LAN addresses. Used on the
+ * connection itself so the checked address is the one connected to.
+ */
+function localOnlyLookup(hostname, options, callback) {
+  dns.lookup(hostname, { ...options, all: true }, (error, addresses) => {
+    if (error) return callback(error);
+    if (!addresses.every(entry => isLocalNetworkAddress(entry.address))) {
+      return callback(insecureTargetError());
+    }
+    if (options.all) return callback(null, addresses);
+    callback(null, addresses[0].address, addresses[0].family);
+  });
+}
+
+/**
+ * Extra axios options for webhooks that skip certificate verification
+ */
+function insecureRequestOptions(url) {
+  // IP literals skip DNS lookup, so check them here
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  if (net.isIP(host) && !isLocalNetworkAddress(host)) {
+    throw insecureTargetError();
+  }
+  return {
+    httpsAgent: new https.Agent({ rejectUnauthorized: false, lookup: localOnlyLookup }),
+    // A redirect or proxy could take the unverified request off the LAN
+    maxRedirects: 0,
+    proxy: false
+  };
+}
+
+/**
+ * Turn a request error into a short, specific message for the UI
+ */
+function describeTriggerError(error) {
+  if (error.response) {
+    return `HTTP ${error.response.status}: ${error.response.statusText}`;
+  }
+  const { code } = error;
+  if (CERTIFICATE_ERROR_CODES.has(code)) {
+    return `Certificate not trusted (${code}). For a self-signed local endpoint, enable "Allow self-signed certificate" on this webhook.`;
+  }
+  if (code === 'ECONNREFUSED') {
+    return 'Connection refused (ECONNREFUSED). Check the port and that the service is running.';
+  }
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
+    return `Host not found (${code}). Inside a container, try the host's LAN IP address.`;
+  }
+  if (code === 'ECONNABORTED' || code === 'ETIMEDOUT') {
+    return `Request timeout (${code}). The action may still be running on the target.`;
+  }
+  return code && !error.message.includes(code) ? `${error.message} (${code})` : error.message;
+}
+
+/**
  * Trigger a webhook by sending a POST request
  */
 async function triggerWebhook(id, payload = {}) {
@@ -188,6 +314,10 @@ async function triggerWebhook(id, payload = {}) {
     if (!webhook) {
       throw new Error('Webhook not found');
     }
+    if (!webhook.url) {
+      throw new Error('No URL configured. Edit this webhook and enter its URL.');
+    }
+    const url = parseWebhookUrl(webhook.url);
     
     logger.log(`Triggering webhook: ${webhook.name} (${id})`, 'WEBHOOKS');
     
@@ -203,7 +333,8 @@ async function triggerWebhook(id, payload = {}) {
       headers: {
         'Content-Type': 'application/json',
         'User-Agent': 'Local-Server-Site-Pusher/Webhook'
-      }
+      },
+      ...(webhook.insecure === true ? insecureRequestOptions(url) : {})
     });
     
     logger.log(`Webhook triggered successfully: ${webhook.name} - Status: ${response.status}`, 'WEBHOOKS');
@@ -213,14 +344,14 @@ async function triggerWebhook(id, payload = {}) {
       data: response.data
     };
   } catch (error) {
-    const errorMessage = error.response 
-      ? `HTTP ${error.response.status}: ${error.response.statusText}`
-      : error.message;
+    const errorMessage = describeTriggerError(error);
     
     logger.error(`Failed to trigger webhook (${id}): ${errorMessage}`, 'WEBHOOKS');
     return {
       success: false,
-      error: errorMessage
+      error: errorMessage,
+      status: error.response?.status,
+      code: error.code
     };
   }
 }
@@ -230,5 +361,6 @@ module.exports = {
   getWebhookById,
   saveWebhook,
   deleteWebhook,
-  triggerWebhook
+  triggerWebhook,
+  seedRedeployWebhook
 };

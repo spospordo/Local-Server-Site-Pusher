@@ -7901,7 +7901,7 @@ app.get('/admin/api/webhooks', requireAuth, (req, res) => {
 // Create or update a webhook
 app.post('/admin/api/webhooks', requireAuth, (req, res) => {
   try {
-    const { id, name, url, highImpact } = req.body;
+    const { id, name, url, highImpact, insecure } = req.body;
     
     if (!name || !url) {
       return res.status(400).json({ 
@@ -7910,7 +7910,7 @@ app.post('/admin/api/webhooks', requireAuth, (req, res) => {
       });
     }
     
-    const result = webhooks.saveWebhook({ id, name, url, highImpact });
+    const result = webhooks.saveWebhook({ id, name, url, highImpact, insecure });
     
     if (result.success) {
       logger.log(`📡 ${id ? 'Updated' : 'Created'} webhook: ${name}`, 'WEBHOOKS');
@@ -12590,6 +12590,8 @@ app.get('/', (req, res) => {
 });
 
 // Start server
+webhooks.seedRedeployWebhook();
+
 app.listen(PORT, '0.0.0.0', () => {
   const startTime = new Date().toLocaleString();
   console.log(`\n${'='.repeat(80)}`);
