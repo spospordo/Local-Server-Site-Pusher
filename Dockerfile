@@ -29,9 +29,10 @@ COPY . .
 RUN mkdir -p /app/.static-files-backup && \
     cp public/smart-mirror.html /app/.static-files-backup/ && \
     cp public/index.html /app/.static-files-backup/ && \
+    cp public/favicon.svg /app/.static-files-backup/ && \
     cp public/espresso-editor.html /app/.static-files-backup/ && \
     cp public/espresso-template.html /app/.static-files-backup/ && \
-    chmod 644 /app/.static-files-backup/*.html
+    chmod 644 /app/.static-files-backup/*.html /app/.static-files-backup/*.svg
 
 # Copy and set up entrypoint script
 COPY docker-entrypoint.sh /usr/local/bin/
