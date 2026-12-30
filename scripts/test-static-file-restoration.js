@@ -17,7 +17,8 @@ const testFiles = [
   'smart-mirror.html',
   'index.html',
   'espresso-editor.html',
-  'espresso-template.html'
+  'espresso-template.html',
+  'favicon.svg'
 ];
 
 let testsPassed = 0;
@@ -160,10 +161,11 @@ function testChecksums() {
   console.log('\n📋 Test 3: Test checksum calculation...');
   
   const expectedChecksums = {
-    'smart-mirror.html': 'fc5046445cf585255ba8a85ac808dee48286ceb73079af7b5958a7502848b949',
-    'index.html': '96f396452ad0634f74adc8c6cc3666bb3b082cc0af6c9dddd523df5c2be7d0a4',
-    'espresso-editor.html': 'e0ef9c6dd5e858555c8e3dbadd0f629eae4f3b9ecbe78c362070100443479d0e',
-    'espresso-template.html': 'b9a7932e8d502f9356c6d559592502d907f569a700a65a1a9d6477699cbd3ea7'
+    'smart-mirror.html': '4f034e5d07c5e8f1ff3728102311a1bb90f584a5ac63a834b891f029c43409bf',
+    'index.html': 'af6c5239a5a80b95f42a206217b1cf9ff32d8f64aff06ff9b9ebc33cf510e52d',
+    'espresso-editor.html': 'f45164b26ac0a1746d4a8ddbd7ba376fd60994695a106b83aa98a18a0c56d796',
+    'espresso-template.html': 'b9a7932e8d502f9356c6d559592502d907f569a700a65a1a9d6477699cbd3ea7',
+    'favicon.svg': 'c3f9a5677d59f162d440472724978bf703410050468d89961fcd3f99b922af6f'
   };
   
   let allMatch = true;

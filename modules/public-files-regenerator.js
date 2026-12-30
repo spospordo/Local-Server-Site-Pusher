@@ -22,15 +22,19 @@ const MAX_LOG_ENTRIES = 500; // Maximum log entries to keep in memory
 const STATIC_FILES = [
   {
     name: 'smart-mirror.html',
-    checksum: 'fc5046445cf585255ba8a85ac808dee48286ceb73079af7b5958a7502848b949'
+    checksum: '4f034e5d07c5e8f1ff3728102311a1bb90f584a5ac63a834b891f029c43409bf'
   },
   {
     name: 'index.html',
-    checksum: '96f396452ad0634f74adc8c6cc3666bb3b082cc0af6c9dddd523df5c2be7d0a4'
+    checksum: 'af6c5239a5a80b95f42a206217b1cf9ff32d8f64aff06ff9b9ebc33cf510e52d'
   },
   {
     name: 'espresso-editor.html',
-    checksum: 'e0ef9c6dd5e858555c8e3dbadd0f629eae4f3b9ecbe78c362070100443479d0e'
+    checksum: 'f45164b26ac0a1746d4a8ddbd7ba376fd60994695a106b83aa98a18a0c56d796'
+  },
+  {
+    name: 'favicon.svg',
+    checksum: 'c3f9a5677d59f162d440472724978bf703410050468d89961fcd3f99b922af6f'
   },
   {
     name: 'espresso-template.html',
