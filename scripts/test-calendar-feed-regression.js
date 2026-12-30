@@ -66,7 +66,13 @@ async function main() {
       rules: [{ keywords: ['hide'], action: 'hide' }]
     };
     const urls = [`${base}/one`, `${base}/two`];
+    testConfig.widgets = { calendar: { calendarUrls: urls } };
     const mirror = await smartMirror.fetchCalendarEvents(urls);
+    assert.strictEqual(smartMirror.getCalendarCacheStatus().isValid, true);
+    testConfig.widgets.calendar.calendarUrls = [`${base}/far`];
+    assert.strictEqual(smartMirror.getCalendarCacheStatus().hasData, false);
+    assert.strictEqual(smartMirror.getCalendarCacheStatus().isValid, false);
+    testConfig.widgets.calendar.calendarUrls = urls;
     assert.deepStrictEqual(Array.from(mirror.events, e => e.title), ['Visible', 'Second feed']);
     assert.strictEqual(mirror.calendarSummary.upcoming, 3);
     assert.strictEqual(mirror.calendarSummary.shown, 2);

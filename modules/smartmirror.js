@@ -1231,6 +1231,10 @@ function _applyEventFilters(events, filterConfig) {
   return cleanedEvents;
 }
 
+function calendarCacheKey(calendarUrls, filters) {
+  return crypto.createHash('sha256').update(JSON.stringify([calendarUrls, filters])).digest('hex');
+}
+
 // Fetch calendar events from ICS feed with server-side caching
 async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
   logger.debug(logger.categories.SMART_MIRROR, `Fetching calendar events from ${calendarUrls?.length || 0} feeds (forceRefresh: ${forceRefresh})`);
@@ -1244,7 +1248,7 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
   const config = loadConfig();
   const cacheTTL = (config.calendarCacheTTL || DEFAULT_CALENDAR_CACHE_TTL) * 1000; // Convert to milliseconds
   const now = Date.now();
-  const cacheKey = crypto.createHash('sha256').update(JSON.stringify([calendarUrls, config.calendarEventFilters])).digest('hex');
+  const cacheKey = calendarCacheKey(calendarUrls, config.calendarEventFilters);
   const sameCache = calendarCache.key === cacheKey;
   const previousData = sameCache ? calendarCache.data : null;
   const etags = sameCache ? { ...calendarCache.etags } : {};
@@ -1851,20 +1855,22 @@ function getCalendarCacheStatus() {
   const config = loadConfig();
   const cacheTTL = (config.calendarCacheTTL || DEFAULT_CALENDAR_CACHE_TTL) * 1000;
   const now = Date.now();
-  const cacheAge = calendarCache.timestamp > 0 ? now - calendarCache.timestamp : null;
-  const isValid = calendarCache.data !== null && cacheAge < cacheTTL;
+  const hasData = calendarCache.data !== null &&
+    calendarCache.key === calendarCacheKey(config.widgets?.calendar?.calendarUrls || [], config.calendarEventFilters);
+  const cacheAge = hasData ? now - calendarCache.timestamp : null;
+  const isValid = hasData && cacheAge < cacheTTL;
   
   return {
     enabled: true,
-    lastFetch: calendarCache.timestamp > 0 ? new Date(calendarCache.timestamp).toISOString() : null,
+    lastFetch: hasData ? new Date(calendarCache.timestamp).toISOString() : null,
     cacheAge: cacheAge !== null ? Math.floor(cacheAge / 1000) : null,
     cacheTTL: cacheTTL / 1000,
     isValid,
-    hasData: calendarCache.data !== null,
-    eventCount: calendarCache.data?.events?.length || 0,
-    errors: calendarCache.errors,
-    etags: Object.keys(calendarCache.etags).length,
-    lastModified: Object.keys(calendarCache.lastModified).length
+    hasData,
+    eventCount: hasData ? calendarCache.data.events.length : 0,
+    errors: hasData ? calendarCache.errors : {},
+    etags: hasData ? Object.keys(calendarCache.etags).length : 0,
+    lastModified: hasData ? Object.keys(calendarCache.lastModified).length : 0
   };
 }
 
