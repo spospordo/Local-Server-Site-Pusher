@@ -1300,6 +1300,37 @@ function expandCalendarEvent(event, now) {
   return result;
 }
 
+function renderCalendarEvents(eventsByUrl, statuses, now, filters) {
+  const allEvents = [];
+  const fetchStatus = Object.create(null);
+  for (const [url, status] of Object.entries(statuses)) fetchStatus[url] = { ...status };
+  for (const [url, feed] of Object.entries(eventsByUrl)) {
+    const feedEvents = feed.sourceEvents.flatMap(event => expandCalendarEvent(event, now));
+    allEvents.push(...feedEvents);
+    fetchStatus[url].eventCount = feedEvents.filter(event => {
+      const start = new Date(event.start).getTime();
+      return start > now && start < now + CALENDAR_WINDOW_DAYS * 86400000;
+    }).length;
+  }
+  const futureEvents = allEvents.filter(event => new Date(event.start).getTime() > now)
+    .sort((a, b) => new Date(a.start) - new Date(b.start));
+  const upcomingEvents = futureEvents
+    .filter(event => new Date(event.start).getTime() < now + CALENDAR_WINDOW_DAYS * 86400000)
+    .map(event => ({ ...event, daysFromNow: Math.floor((new Date(event.start).getTime() - now) / 86400000) }));
+  const events = _applyEventFilters(upcomingEvents, filters).slice(0, 10);
+  return {
+    events,
+    fetchStatus,
+    calendarSummary: {
+      parsedItems: Object.values(eventsByUrl).reduce((sum, feed) => sum + feed.parsedItems, 0),
+      upcoming: upcomingEvents.length,
+      shown: events.length,
+      windowDays: CALENDAR_WINDOW_DAYS,
+      nextEventDate: futureEvents[0]?.start || null
+    }
+  };
+}
+
 // Fetch calendar events from ICS feed with server-side caching
 async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
   logger.debug(logger.categories.SMART_MIRROR, `Fetching calendar events from ${calendarUrls?.length || 0} feeds (forceRefresh: ${forceRefresh})`);
@@ -1329,6 +1360,7 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
     const { eventsByUrl, ...cachedData } = previousData;
     return {
       ...cachedData,
+      ...renderCalendarEvents(eventsByUrl, cachedData.fetchStatus, now, config.calendarEventFilters),
       cached: true,
       cacheAge: Math.floor(cacheAge / 1000),
       lastFetch: new Date(calendarCache.timestamp).toISOString()
@@ -1342,6 +1374,7 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
     const { eventsByUrl, ...cachedData } = previousData;
     return {
       ...cachedData,
+      ...renderCalendarEvents(eventsByUrl, cachedData.fetchStatus, now, config.calendarEventFilters),
       cached: true,
       stale: true,
       cacheAge: Math.floor(cacheAge / 1000),
@@ -1354,7 +1387,6 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
   
   logger.info(logger.categories.SMART_MIRROR, `Cache expired or invalid, fetching fresh calendar data`);
   
-  const allEvents = [];
   const errors = [];
   const fetchStatus = Object.create(null);
   const eventsByUrl = Object.create(null);
@@ -1453,38 +1485,11 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
     }
   }
   
-  for (const [url, feed] of Object.entries(eventsByUrl)) {
-    const feedEvents = feed.sourceEvents.flatMap(event => expandCalendarEvent(event, now));
-    allEvents.push(...feedEvents);
-    fetchStatus[url].eventCount = feedEvents.filter(event => {
-      const start = new Date(event.start).getTime();
-      return start > now && start < now + CALENDAR_WINDOW_DAYS * 86400000;
-    }).length;
-  }
-  const futureEvents = allEvents.filter(event => new Date(event.start).getTime() > now)
-    .sort((a, b) => new Date(a.start) - new Date(b.start));
-  const upcomingEvents = futureEvents
-    .filter(event => new Date(event.start).getTime() < now + CALENDAR_WINDOW_DAYS * 86400000)
-    .map(event => ({ ...event, daysFromNow: Math.floor((new Date(event.start).getTime() - now) / 86400000) }));
-  // Apply keyword-based filters if configured
-  const filteredEvents = _applyEventFilters(upcomingEvents, config.calendarEventFilters);
-  
-  // Limit to 10 most recent events
-  const limitedEvents = filteredEvents.slice(0, 10);
-  
   // Update cache
   const result = {
     success: true,
-    events: limitedEvents,
-    calendarSummary: {
-      parsedItems: Object.values(eventsByUrl).reduce((sum, feed) => sum + feed.parsedItems, 0),
-      upcoming: upcomingEvents.length,
-      shown: limitedEvents.length,
-      windowDays: CALENDAR_WINDOW_DAYS,
-      nextEventDate: futureEvents[0]?.start || null
-    },
+    ...renderCalendarEvents(eventsByUrl, fetchStatus, now, config.calendarEventFilters),
     errors: errors.length > 0 ? errors : null,
-    fetchStatus,
     cached: false,
     lastFetch: new Date(now).toISOString()
   };
@@ -1499,7 +1504,7 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
   calendarCache.lastModified = lastModified;
   calendarCache.errors = cacheErrors;
   
-  logger.success(logger.categories.SMART_MIRROR, `Calendar cache updated with ${limitedEvents.length} events`);
+  logger.success(logger.categories.SMART_MIRROR, `Calendar cache updated with ${result.events.length} events`);
   
   return result;
 }
