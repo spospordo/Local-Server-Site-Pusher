@@ -15,11 +15,15 @@ const logger = new Proxy({ categories: { SMART_MIRROR: 'SMART_MIRROR' } }, {
   get: (target, key) => target[key] || (() => {})
 });
 const testConfig = { calendarCacheTTL: 600, calendarEventFilters: { enabled: false, rules: [] } };
+let now = null;
+class TestDate extends Date {
+  static now() { return now === null ? Date.now() : now; }
+}
 const context = {
   require: name => name === './logger' ? logger : moduleRequire(name),
   module: { exports: {} },
   __dirname: path.dirname(modulePath),
-  process, console, Buffer, URL, testConfig
+  process, console, Buffer, URL, testConfig, Date: TestDate
 };
 vm.runInNewContext(
   fs.readFileSync(modulePath, 'utf8') + '\nloadConfig = () => testConfig;',
@@ -43,7 +47,15 @@ async function main() {
     '/one': calendar(event('past', -2, 'Past') + event('hidden', 2, 'Hide me') + event('near', 3, 'Visible') + event('far', 45, 'Later')),
     '/two': calendar(event('other', 4, 'Second feed')),
     '/far': calendar(event('later', 45, 'Beyond window')),
-    '/many': calendar(Array.from({ length: 12 }, (_, i) => event(`many${i}`, i + 1, `Event ${i}`)).join(''))
+    '/many': calendar(Array.from({ length: 12 }, (_, i) => event(`many${i}`, i + 1, `Event ${i}`)).join('')),
+    '/hourly': calendar('BEGIN:VEVENT\r\nUID:hourly\r\nDTSTART:20200101T000000Z\r\nRRULE:FREQ=HOURLY\r\nSUMMARY:Hourly\r\nEND:VEVENT\r\n'),
+    '/recurring': calendar([
+      'BEGIN:VEVENT\r\nUID:yearly\r\nDTSTART;VALUE=DATE:20200315\r\nDTEND;VALUE=DATE:20200316\r\nRRULE:FREQ=YEARLY;COUNT=10\r\nSUMMARY:Yearly\r\nEND:VEVENT\r\n',
+      'BEGIN:VEVENT\r\nUID:monthly\r\nDTSTART:20200110T120000Z\r\nDTEND:20200110T130000Z\r\nRRULE:FREQ=MONTHLY\r\nSUMMARY:Monthly\r\nEND:VEVENT\r\n',
+      'BEGIN:VEVENT\r\nUID:weekly\r\nDTSTART;TZID=America/New_York:20200223T090000\r\nDTEND;TZID=America/New_York:20200223T100000\r\nRRULE:FREQ=WEEKLY\r\nEXDATE;TZID=America/New_York:20260308T090000\r\nSUMMARY:Weekly\r\nEND:VEVENT\r\n',
+      'BEGIN:VEVENT\r\nUID:weekly\r\nRECURRENCE-ID;TZID=America/New_York:20260315T090000\r\nDTSTART;TZID=America/New_York:20260315T110000\r\nDTEND;TZID=America/New_York:20260315T120000\r\nSUMMARY:Moved\r\nEND:VEVENT\r\n',
+      'BEGIN:VEVENT\r\nUID:expired\r\nDTSTART:20200101T120000Z\r\nRRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Expired\r\nEND:VEVENT\r\n'
+    ].join(''))
   };
   const server = http.createServer((req, res) => {
     requests[req.url] = (requests[req.url] || 0) + 1;
@@ -112,6 +124,40 @@ async function main() {
     assert.strictEqual(changedFilters.events.length, 3);
     assert.strictEqual(requests['/one'], 3);
     assert.strictEqual(requests['/two'], 3);
+
+    now = Date.parse('2026-03-01T00:00:00Z');
+    const recurringUrl = `${base}/recurring`;
+    const recurring = await smartMirror.fetchCalendarEvents([recurringUrl]);
+    assert.deepStrictEqual(Array.from(recurring.events, e => e.title), ['Weekly', 'Monthly', 'Yearly', 'Moved', 'Weekly', 'Weekly']);
+    const yearly = recurring.events.find(e => e.title === 'Yearly');
+    const localDate = new Date(yearly.start);
+    assert.strictEqual(`${localDate.getFullYear()}-${localDate.getMonth() + 1}-${localDate.getDate()}`, '2026-3-15');
+    assert.strictEqual(yearly.isAllDay, true);
+    assert.strictEqual(recurring.events.find(e => e.title === 'Moved').start, '2026-03-15T15:00:00.000Z');
+    assert.strictEqual(recurring.events.find(e => e.start === '2026-03-22T13:00:00.000Z').title, 'Weekly');
+    assert.strictEqual(recurring.fetchStatus[recurringUrl].eventCount, 6);
+    const recurringValidation = await smartMirror.testCalendarFeed([recurringUrl]);
+    assert.strictEqual(recurringValidation.results[0].eventCount, 6);
+    assert.strictEqual(recurringValidation.calendarSummary.shown, recurring.events.length);
+    testConfig.calendarCacheTTL = 7200;
+    const hourly = await smartMirror.testCalendarFeed([`${base}/hourly`]);
+    assert.strictEqual(hourly.results[0].eventCount, 719);
+    assert.strictEqual(hourly.calendarSummary.shown, 10);
+    assert.strictEqual((await smartMirror.fetchCalendarEvents([`${base}/hourly`])).events.length, 10);
+    now += 3600000;
+    const cachedHourly = await smartMirror.fetchCalendarEvents([`${base}/hourly`]);
+    assert.strictEqual(cachedHourly.cached, true);
+    assert.strictEqual(cachedHourly.events[0].start, '2026-03-01T02:00:00.000Z');
+    assert.strictEqual(cachedHourly.calendarSummary.upcoming, 719);
+    assert.strictEqual(requests['/hourly'], 1);
+    now -= 3600000;
+    testConfig.calendarCacheTTL = 600;
+    await smartMirror.fetchCalendarEvents([recurringUrl]);
+    now = Date.parse('2026-03-16T00:00:00Z');
+    const advanced = await smartMirror.fetchCalendarEvents([recurringUrl], true);
+    assert.strictEqual(advanced.fetchStatus[recurringUrl].status, 'not_modified');
+    assert(advanced.events.some(e => e.start === '2026-04-12T13:00:00.000Z'));
+    assert(!advanced.events.some(e => e.title === 'Yearly' || e.title === 'Moved'));
     console.log('Calendar feed regression tests passed');
   } finally {
     await new Promise(resolve => server.close(resolve));

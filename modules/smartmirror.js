@@ -5,6 +5,7 @@ const logger = require('./logger');
 const axios = require('axios');
 const Parser = require('rss-parser');
 const ical = require('node-ical');
+const { isValidTimeZone, partsInZone, wallToUtc } = require('./ai-calendar');
 const SunCalc = require('suncalc');
 const { gunzipSync } = require('zlib');
 
@@ -17,6 +18,7 @@ const APP_NAME = packageJson.name;
 const CACHE_MIN_INTERVAL_MS = 5000; // Minimum time between Home Assistant requests
 const DEFAULT_CALENDAR_CACHE_TTL = 600; // Default: 10 minutes in seconds
 const CALENDAR_WINDOW_DAYS = 30;
+const MAX_CALENDAR_OCCURRENCES_PER_EVENT = 10000;
 const MAX_CALENDAR_BYTES = 10 * 1024 * 1024;
 const CALENDAR_CACHE_BACKOFF_MS = 30000; // 30 seconds backoff on errors
 const DEFAULT_HA_REFRESH_INTERVAL_MS = 60000; // Default HA data refresh: 1 minute
@@ -1235,6 +1237,100 @@ function calendarCacheKey(calendarUrls, filters) {
   return crypto.createHash('sha256').update(JSON.stringify([calendarUrls, filters])).digest('hex');
 }
 
+function expandCalendarEvent(event, now) {
+  const start = event.start && new Date(event.start);
+  const end = event.end && new Date(event.end);
+  if (!start || isNaN(start.getTime())) return [];
+
+  const isAllDay = event.datetype === 'date';
+  const duration = end && !isNaN(end.getTime()) ? end - start : null;
+  const makeEvent = (source, occurrenceStart, occurrenceEnd) => ({
+    title: _extractICalStringValue(source.summary !== undefined ? source.summary : event.summary) || 'Untitled Event',
+    start: occurrenceStart.toISOString(),
+    end: occurrenceEnd ? occurrenceEnd.toISOString() : null,
+    location: _extractICalStringValue(source.location !== undefined ? source.location : event.location) || '',
+    description: _extractICalStringValue(source.description !== undefined ? source.description : event.description) || '',
+    isAllDay
+  });
+  if (!event.rrule) return [makeEvent(event, start, end && !isNaN(end.getTime()) ? end : null)];
+
+  const tz = !isAllDay && event.start.tz && isValidTimeZone(event.start.tz) ? event.start.tz : null;
+  const toWall = date => {
+    const p = tz ? partsInZone(date.getTime(), tz) : {
+      year: date.getFullYear(), month: date.getMonth() + 1, day: date.getDate(),
+      hour: date.getHours(), minute: date.getMinutes(), second: date.getSeconds()
+    };
+    return new Date(Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second));
+  };
+  const fromWall = date => tz
+    ? new Date(wallToUtc(date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds(), tz))
+    : new Date(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds());
+  const options = event.rrule.origOptions || event.rrule.options;
+  const rule = new event.rrule.constructor({
+    ...options,
+    tzid: null,
+    dtstart: toWall(start),
+    until: options.until && tz ? toWall(options.until) : options.until
+  });
+  const day = 86400000;
+  const wallDates = rule.between(toWall(new Date(now - day)), toWall(new Date(now + (CALENDAR_WINDOW_DAYS + 1) * day)), true,
+    (date, index) => index < MAX_CALENDAR_OCCURRENCES_PER_EVENT);
+  const key = date => isAllDay ? toWall(date).toISOString().slice(0, 10) : date.getTime();
+  const excluded = new Set(Object.values(event.exdate || {}).map(key));
+  const overrides = Object.values(event.recurrences || {});
+  const overridden = new Set(overrides.filter(item => item.recurrenceid).map(item => key(item.recurrenceid)));
+  const result = [];
+  for (const wall of wallDates) {
+    const occurrence = fromWall(wall);
+    if (excluded.has(key(occurrence)) || overridden.has(key(occurrence))) continue;
+    let occurrenceEnd = duration === null ? null : new Date(occurrence.getTime() + duration);
+    if (isAllDay && end) {
+      const days = Math.round((toWall(end) - toWall(start)) / day);
+      occurrenceEnd = fromWall(new Date(wall.getTime() + days * day));
+    }
+    result.push(makeEvent(event, occurrence, occurrenceEnd));
+  }
+  for (const override of overrides) {
+    if (!override.start || String(override.status || '').toUpperCase() === 'CANCELLED') continue;
+    const overrideStart = new Date(override.start);
+    if (isNaN(overrideStart.getTime())) continue;
+    const overrideEnd = override.end ? new Date(override.end) : duration === null ? null : new Date(overrideStart.getTime() + duration);
+    result.push(makeEvent(override, overrideStart, overrideEnd && !isNaN(overrideEnd.getTime()) ? overrideEnd : null));
+  }
+  return result;
+}
+
+function renderCalendarEvents(eventsByUrl, statuses, now, filters) {
+  const allEvents = [];
+  const fetchStatus = Object.create(null);
+  for (const [url, status] of Object.entries(statuses)) fetchStatus[url] = { ...status };
+  for (const [url, feed] of Object.entries(eventsByUrl)) {
+    const feedEvents = feed.sourceEvents.flatMap(event => expandCalendarEvent(event, now));
+    allEvents.push(...feedEvents);
+    fetchStatus[url].eventCount = feedEvents.filter(event => {
+      const start = new Date(event.start).getTime();
+      return start > now && start < now + CALENDAR_WINDOW_DAYS * 86400000;
+    }).length;
+  }
+  const futureEvents = allEvents.filter(event => new Date(event.start).getTime() > now)
+    .sort((a, b) => new Date(a.start) - new Date(b.start));
+  const upcomingEvents = futureEvents
+    .filter(event => new Date(event.start).getTime() < now + CALENDAR_WINDOW_DAYS * 86400000)
+    .map(event => ({ ...event, daysFromNow: Math.floor((new Date(event.start).getTime() - now) / 86400000) }));
+  const events = _applyEventFilters(upcomingEvents, filters).slice(0, 10);
+  return {
+    events,
+    fetchStatus,
+    calendarSummary: {
+      parsedItems: Object.values(eventsByUrl).reduce((sum, feed) => sum + feed.parsedItems, 0),
+      upcoming: upcomingEvents.length,
+      shown: events.length,
+      windowDays: CALENDAR_WINDOW_DAYS,
+      nextEventDate: futureEvents[0]?.start || null
+    }
+  };
+}
+
 // Fetch calendar events from ICS feed with server-side caching
 async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
   logger.debug(logger.categories.SMART_MIRROR, `Fetching calendar events from ${calendarUrls?.length || 0} feeds (forceRefresh: ${forceRefresh})`);
@@ -1264,6 +1360,7 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
     const { eventsByUrl, ...cachedData } = previousData;
     return {
       ...cachedData,
+      ...renderCalendarEvents(eventsByUrl, cachedData.fetchStatus, now, config.calendarEventFilters),
       cached: true,
       cacheAge: Math.floor(cacheAge / 1000),
       lastFetch: new Date(calendarCache.timestamp).toISOString()
@@ -1277,6 +1374,7 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
     const { eventsByUrl, ...cachedData } = previousData;
     return {
       ...cachedData,
+      ...renderCalendarEvents(eventsByUrl, cachedData.fetchStatus, now, config.calendarEventFilters),
       cached: true,
       stale: true,
       cacheAge: Math.floor(cacheAge / 1000),
@@ -1289,7 +1387,6 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
   
   logger.info(logger.categories.SMART_MIRROR, `Cache expired or invalid, fetching fresh calendar data`);
   
-  const allEvents = [];
   const errors = [];
   const fetchStatus = Object.create(null);
   const eventsByUrl = Object.create(null);
@@ -1331,7 +1428,6 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
         const previousFeed = previousData?.eventsByUrl?.[url];
         if (!previousFeed) throw new Error('Calendar returned 304 without cached feed data.');
         eventsByUrl[url] = previousFeed;
-        allEvents.push(...previousFeed.events);
         fetchStatus[url] = { status: 'not_modified', cached: true, parsedItems: previousFeed.parsedItems };
         continue;
       }
@@ -1346,36 +1442,8 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
       else delete lastModified[url];
       
       // Process events
-      const feedEvents = [];
-      
-      for (const event of Object.values(events)) {
-        if (event.type === 'VEVENT') {
-          const startDate = event.start ? new Date(event.start) : null;
-          const endDate = event.end ? new Date(event.end) : null;
-          
-          // Detect all-day events (when start has no time component or datetype is 'date')
-          const isAllDay = event.datetype === 'date' || 
-                          (startDate && endDate && 
-                           startDate.getHours() === 0 && 
-                           startDate.getMinutes() === 0 &&
-                           endDate.getHours() === 0 &&
-                           endDate.getMinutes() === 0);
-          
-          if (startDate && !isNaN(startDate.getTime())) {
-            feedEvents.push({
-              title: _extractICalStringValue(event.summary) || 'Untitled Event',
-              start: startDate.toISOString(),
-              end: endDate && !isNaN(endDate.getTime()) ? endDate.toISOString() : null,
-              location: _extractICalStringValue(event.location) || '',
-              description: _extractICalStringValue(event.description) || '',
-              isAllDay
-            });
-          }
-        }
-      }
-      
-      eventsByUrl[url] = { events: feedEvents, parsedItems: Object.keys(events).length };
-      allEvents.push(...feedEvents);
+      const feedEvents = Object.values(events).filter(event => event.type === 'VEVENT');
+      eventsByUrl[url] = { sourceEvents: feedEvents, parsedItems: Object.keys(events).length };
       fetchStatus[url] = { status: 'success', parsedItems: Object.keys(events).length };
       logger.success(logger.categories.SMART_MIRROR, `Fetched ${feedEvents.length} events from calendar`);
       
@@ -1404,7 +1472,6 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
         // Use cached events for this URL if available
         if (previousData?.eventsByUrl?.[url]) {
           eventsByUrl[url] = previousData.eventsByUrl[url];
-          allEvents.push(...eventsByUrl[url].events);
           fetchStatus[url].parsedItems = eventsByUrl[url].parsedItems;
         }
       } else {
@@ -1418,37 +1485,11 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
     }
   }
   
-  const futureEvents = allEvents.filter(event => new Date(event.start).getTime() > now)
-    .sort((a, b) => new Date(a.start) - new Date(b.start));
-  const upcomingEvents = futureEvents
-    .filter(event => new Date(event.start).getTime() < now + CALENDAR_WINDOW_DAYS * 86400000)
-    .map(event => ({ ...event, daysFromNow: Math.floor((new Date(event.start).getTime() - now) / 86400000) }));
-  for (const [url, feed] of Object.entries(eventsByUrl)) {
-    fetchStatus[url].eventCount = feed.events.filter(event => {
-      const start = new Date(event.start).getTime();
-      return start > now && start < now + CALENDAR_WINDOW_DAYS * 86400000;
-    }).length;
-  }
-  
-  // Apply keyword-based filters if configured
-  const filteredEvents = _applyEventFilters(upcomingEvents, config.calendarEventFilters);
-  
-  // Limit to 10 most recent events
-  const limitedEvents = filteredEvents.slice(0, 10);
-  
   // Update cache
   const result = {
     success: true,
-    events: limitedEvents,
-    calendarSummary: {
-      parsedItems: Object.values(eventsByUrl).reduce((sum, feed) => sum + feed.parsedItems, 0),
-      upcoming: upcomingEvents.length,
-      shown: limitedEvents.length,
-      windowDays: CALENDAR_WINDOW_DAYS,
-      nextEventDate: futureEvents[0]?.start || null
-    },
+    ...renderCalendarEvents(eventsByUrl, fetchStatus, now, config.calendarEventFilters),
     errors: errors.length > 0 ? errors : null,
-    fetchStatus,
     cached: false,
     lastFetch: new Date(now).toISOString()
   };
@@ -1463,7 +1504,7 @@ async function fetchCalendarEvents(calendarUrls, forceRefresh = false) {
   calendarCache.lastModified = lastModified;
   calendarCache.errors = cacheErrors;
   
-  logger.success(logger.categories.SMART_MIRROR, `Calendar cache updated with ${limitedEvents.length} events`);
+  logger.success(logger.categories.SMART_MIRROR, `Calendar cache updated with ${result.events.length} events`);
   
   return result;
 }
@@ -2628,8 +2669,8 @@ async function testCalendarFeed(feedUrls) {
       results.push({
         url: trimmedUrl,
         success: true,
-        message: `Parsed ${status.parsedItems} items.`,
-        eventCount: status.parsedItems
+        message: `Parsed ${status.parsedItems} items; ${status.eventCount} upcoming in the display window.`,
+        eventCount: status.eventCount
       });
       successCount++;
     } else {
