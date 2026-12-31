@@ -1,5 +1,5 @@
 // Read-only calendar range queries for the AI assistant.
-// Unlike the Smart Mirror widget (max 10 events, next ~30 days, no recurrence expansion) this
+// Unlike the Smart Mirror widget (max 10 events, next ~30 days) this
 // service answers arbitrary date ranges, expands recurring events, handles all-day events
 // and time zones, and reports stale / failed / incomplete feeds explicitly.
 
@@ -353,5 +353,6 @@ function createCalendarService(options = {}) {
 
 module.exports = {
   createCalendarService, parseBoundary, zonedMidnightUtc, isValidTimeZone, expandEvent,
+  partsInZone, wallToUtc,
   MAX_RANGE_DAYS, MAX_OCCURRENCES_PER_EVENT
 };
